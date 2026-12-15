@@ -1,0 +1,33 @@
+# On a tag v*: static linux/amd64 binaries attached to the GitHub release, with their
+# SHA-256. The fleet packages the release asset by URL and hash (app_deploy pkgs/sxsw).
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          mkdir dist
+          for c in sxsw sxsw-import; do
+            go build -trimpath -ldflags "-s -w -X main.version=$v" -o "dist/$c" "./cmd/$c"
+          done
+          tar -C dist -czf "sxsw-$v-linux-amd64.tar.gz" sxsw sxsw-import
+          sha256sum "sxsw-$v-linux-amd64.tar.gz" > "sxsw-$v-linux-amd64.tar.gz.sha256"
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --generate-notes sxsw-*.tar.gz sxsw-*.sha256

@@ -1,0 +1,146 @@
+// Package auth checks Rauthy access tokens again behind the api-auth Worker, with the
+// same rules (app_deploy docs/api-design.md): signature against Rauthy's JWKS, issuer,
+// expiry (60 s leeway), typ Bearer, this server's URL in aud (RFC 8707), and the
+// groups. Fails closed: a token that doesn't pass every check gets nothing.
+package auth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/MicahParks/keyfunc/v3"
+	"github.com/golang-jwt/jwt/v5"
+	mcpauth "github.com/modelcontextprotocol/go-sdk/auth"
+)
+
+const Leeway = 60 * time.Second
+
+// Keys in TokenInfo.Extra.
+const (
+	CanWriteKey = "can_write"
+	EmailKey    = "email"
+)
+
+type Config struct {
+	Issuer      string   // https://auth.bjerre.io/auth/v1/
+	JWKSURL     string   // https://auth.bjerre.io/auth/v1/oidc/certs
+	Audience    string   // https://api.bjerre.io/mcp/sxsw
+	ReadGroups  []string // any of these: read tools
+	WriteGroups []string // any of these: write tools as well
+}
+
+type Claims struct {
+	jwt.RegisteredClaims
+	Typ    string   `json:"typ"`
+	Azp    string   `json:"azp"`
+	Email  string   `json:"email"`
+	Groups []string `json:"groups"`
+}
+
+// Who is in the request context once the token passed.
+type Who struct {
+	Subject  string
+	Email    string
+	Client   string
+	CanRead  bool
+	CanWrite bool
+}
+
+type whoKey struct{}
+
+func FromContext(ctx context.Context) *Who {
+	w, _ := ctx.Value(whoKey{}).(*Who)
+	return w
+}
+
+type Verifier struct {
+	cfg  Config
+	keys jwt.Keyfunc
+}
+
+// New fetches Rauthy's keys in the background and refreshes them (on an unknown kid
+// too, rate-limited). keys is for tests; nil means the remote JWKS.
+func New(ctx context.Context, cfg Config, keys jwt.Keyfunc) (*Verifier, error) {
+	if keys == nil {
+		kf, err := keyfunc.NewDefaultCtx(ctx, []string{cfg.JWKSURL})
+		if err != nil {
+			return nil, fmt.Errorf("JWKS: %w", err)
+		}
+		keys = kf.Keyfunc
+	}
+	return &Verifier{cfg: cfg, keys: keys}, nil
+}
+
+// Parse returns the token's claims if it passes every check but the group.
+func (v *Verifier) Parse(token string) (*Claims, error) {
+	var c Claims
+	_, err := jwt.ParseWithClaims(token, &c, v.keys,
+		jwt.WithIssuer(v.cfg.Issuer),
+		jwt.WithAudience(v.cfg.Audience),
+		jwt.WithLeeway(Leeway),
+		jwt.WithExpirationRequired(),
+		jwt.WithIssuedAt(),
+		jwt.WithValidMethods([]string{"RS256", "RS384", "RS512", "ES256", "ES384", "EdDSA"}),
+	)
+	if err != nil {
+		return nil, err
+	}
+	if c.Typ != "Bearer" {
+		return nil, errors.New("not an access token")
+	}
+	if c.Subject == "" {
+		// Client-credentials tokens have no user; this server serves people only.
+		return nil, errors.New("not a user token")
+	}
+	return &c, nil
+}
+
+func anyOf(have, want []string) bool {
+	return slices.ContainsFunc(have, func(g string) bool { return slices.Contains(want, g) })
+}
+
+// Middleware: 401 with resource_metadata (the SDK's) for a missing or invalid token,
+// 403 for a valid token outside the read groups.
+func (v *Verifier) Middleware(resourceMetadataURL string) func(http.Handler) http.Handler {
+	verify := func(ctx context.Context, token string, _ *http.Request) (*mcpauth.TokenInfo, error) {
+		c, err := v.Parse(token)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", mcpauth.ErrInvalidToken, err)
+		}
+		return &mcpauth.TokenInfo{
+			UserID:     c.Subject,
+			Expiration: c.ExpiresAt.Time,
+			Extra:      map[string]any{"claims": c},
+		}, nil
+	}
+	bearer := mcpauth.RequireBearerToken(verify, &mcpauth.RequireBearerTokenOptions{
+		ResourceMetadataURL: resourceMetadataURL,
+		ClockSkew:           Leeway,
+	})
+	return func(next http.Handler) http.Handler {
+		return bearer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c := mcpauth.TokenInfoFromContext(r.Context()).Extra["claims"].(*Claims)
+			who := &Who{
+				Subject:  c.Subject,
+				Email:    c.Email,
+				Client:   c.Azp,
+				CanRead:  anyOf(c.Groups, v.cfg.ReadGroups) || anyOf(c.Groups, v.cfg.WriteGroups),
+				CanWrite: anyOf(c.Groups, v.cfg.WriteGroups),
+			}
+			if !who.CanRead {
+				w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer error="insufficient_scope", resource_metadata=%q`, resourceMetadataURL))
+				http.Error(w, "not allowed", http.StatusForbidden)
+				return
+			}
+			// Tools see the token as req.Extra.TokenInfo; the write tools check this.
+			ti := mcpauth.TokenInfoFromContext(r.Context())
+			ti.Extra[CanWriteKey] = who.CanWrite
+			ti.Extra[EmailKey] = who.Email
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), whoKey{}, who)))
+		}))
+	}
+}

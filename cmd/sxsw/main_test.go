@@ -1,0 +1,358 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bjerre-io/sxsw-mcp/internal/fixtures"
+	"github.com/bjerre-io/sxsw-mcp/internal/pgtest"
+	"github.com/bjerre-io/sxsw-mcp/internal/store"
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	_ "modernc.org/sqlite"
+)
+
+const (
+	issuer = "https://auth.bjerre.io/auth/v1/"
+	public = "https://api.bjerre.io/mcp/sxsw"
+)
+
+var key, _ = rsa.GenerateKey(rand.Reader, 2048)
+var otherKey, _ = rsa.GenerateKey(rand.Reader, 2048)
+
+func token(t *testing.T, claims jwt.MapClaims, signer *rsa.PrivateKey) string {
+	now := time.Now().Unix()
+	base := jwt.MapClaims{"iss": issuer, "aud": []string{"claude-client", public}, "sub": "u1",
+		"typ": "Bearer", "azp": "claude-client", "email": "a@example.com", "groups": []string{"sxsw"},
+		"iat": now, "exp": now + 900}
+	for k, v := range claims {
+		if v == nil {
+			delete(base, k)
+		} else {
+			base[k] = v
+		}
+	}
+	tok := jwt.NewWithClaims(jwt.SigningMethodRS256, base)
+	tok.Header["kid"] = "k1"
+	s, err := tok.SignedString(signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// setup: Postgres with the fixture data imported through SQL (same rows as the D1
+// fixture), and the server on an httptest listener.
+func setup(t *testing.T) (*httptest.Server, *pgxpool.Pool) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	pool, err := store.Open(ctx, pgtest.Start(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	seed(t, pool)
+	keys := func(tok *jwt.Token) (any, error) { return &key.PublicKey, nil }
+	mux, err := newMux(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), pool, public, issuer, "", []string{"sxsw"}, []string{"sxsw-write"}, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv, pool
+}
+
+func seed(t *testing.T, pool *pgxpool.Pool) {
+	_ = fixtures.D1 // the import test covers the D1 path; here plain inserts
+	ctx := context.Background()
+	for _, q := range []string{
+		`INSERT INTO artists (year, name, hometown, genre, austin_local, notes) VALUES
+		 (2027, 'The Velvet Comets', 'Austin, TX', 'Indie Rock', true, 'loud guitars'),
+		 (2027, 'Marigold Static', 'Leeds', 'Shoegaze', false, NULL)`,
+		`INSERT INTO parties (year, name, event_date, start_time, end_time, venue, badge_required, free, source, source_key) VALUES
+		 (2027, 'Comet Day Party', '2027-03-14', '14:00', '18:00', 'The Example Bar', 'no', 'yes', 'listing', 'comet-day'),
+		 (2027, 'Static Night', '2027-03-14', '17:00', '22:00', 'Hall B', 'unknown', NULL, 'listing', 'static-night'),
+		 (2027, 'Late Lanterns', '2027-03-15', '18:00', NULL, 'Rooftop', 'no (not stated)', 'yes', 'listing', 'late-lanterns')`,
+		`INSERT INTO prompts (year, name, target, purpose, prompt) VALUES
+		 (2027, 'lineup-scrape', 'routine', 'Find newly announced artists', 'Check the lineup page.')`,
+	} {
+		if _, err := pool.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+type bearer struct{ tok string }
+
+func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+b.tok)
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func connect(t *testing.T, srv *httptest.Server, tok string) (*mcp.ClientSession, error) {
+	c := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil)
+	return c.Connect(context.Background(), &mcp.StreamableClientTransport{
+		Endpoint: srv.URL + "/mcp/sxsw", HTTPClient: &http.Client{Transport: bearer{tok}}, MaxRetries: -1,
+	}, nil)
+}
+
+func call(t *testing.T, s *mcp.ClientSession, name string, args any) (map[string]any, bool) {
+	t.Helper()
+	res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	text := res.Content[0].(*mcp.TextContent).Text
+	if res.IsError {
+		return map[string]any{"error": text}, true
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		t.Fatalf("%s: %v\n%s", name, err, text)
+	}
+	return out, false
+}
+
+func post(t *testing.T, srv *httptest.Server, tok string) *http.Response {
+	req, _ := http.NewRequest("POST", srv.URL+"/mcp/sxsw", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	return res
+}
+
+func TestAuth(t *testing.T) {
+	srv, _ := setup(t)
+	meta := `resource_metadata="https://api.bjerre.io/.well-known/oauth-protected-resource/mcp/sxsw"`
+
+	r := post(t, srv, "")
+	if r.StatusCode != 401 || !strings.Contains(r.Header.Get("WWW-Authenticate"), meta) {
+		t.Fatalf("no token: %d %q", r.StatusCode, r.Header.Get("WWW-Authenticate"))
+	}
+	now := time.Now().Unix()
+	for name, tok := range map[string]string{
+		"wrong key":         token(t, nil, otherKey),
+		"wrong issuer":      token(t, jwt.MapClaims{"iss": "https://evil.example/"}, key),
+		"no audience":       token(t, jwt.MapClaims{"aud": "claude-client"}, key),
+		"other resource":    token(t, jwt.MapClaims{"aud": "https://api.bjerre.io/mcp/notes"}, key),
+		"expired":           token(t, jwt.MapClaims{"exp": now - 120, "iat": now - 1000}, key),
+		"id token":          token(t, jwt.MapClaims{"typ": "Id"}, key),
+		"client credential": token(t, jwt.MapClaims{"sub": nil, "groups": nil}, key),
+	} {
+		if r := post(t, srv, tok); r.StatusCode != 401 {
+			t.Errorf("%s: %d, want 401", name, r.StatusCode)
+		}
+	}
+	if r := post(t, srv, token(t, jwt.MapClaims{"groups": []string{"other"}}, key)); r.StatusCode != 403 {
+		t.Errorf("outside the group: %d, want 403", r.StatusCode)
+	}
+	if r := post(t, srv, token(t, jwt.MapClaims{"exp": now - 30, "iat": now - 900}, key)); r.StatusCode == 401 {
+		t.Errorf("30 s past expiry is within the leeway")
+	}
+
+	res, err := http.Get(srv.URL + "/.well-known/oauth-protected-resource/mcp/sxsw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	json.NewDecoder(res.Body).Decode(&m)
+	res.Body.Close()
+	if m["resource"] != public || m["authorization_servers"].([]any)[0] != issuer {
+		t.Fatalf("metadata: %v", m)
+	}
+	if res, _ := http.Get(srv.URL + "/mcp/sxsw/health"); res.StatusCode != 200 {
+		t.Fatalf("health: %d", res.StatusCode)
+	}
+}
+
+func TestTools(t *testing.T) {
+	srv, _ := setup(t)
+	s, err := connect(t, srv, token(t, nil, key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	lt, err := s.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, x := range lt.Tools {
+		names = append(names, x.Name)
+	}
+	if strings.Join(names, ",") != "list,list_parties,log_refresh,query,schema,search,upsert_ai_resource,upsert_artist,upsert_film,upsert_party,upsert_speaker,upsert_venue" {
+		t.Fatalf("tools: %v", names)
+	}
+
+	out, _ := call(t, s, "schema", map[string]any{})
+	if !strings.Contains(mustJSON(out), "Lineup announcement wave") {
+		t.Fatalf("schema lacks column comments: %s", mustJSON(out))
+	}
+
+	out, _ = call(t, s, "search", map[string]any{"text": "guitars", "year": 2027})
+	if rows := out["rows"].([]any); len(rows) != 1 || rows[0].(map[string]any)["name"] != "The Velvet Comets" {
+		t.Fatalf("search: %s", mustJSON(out))
+	}
+	out, _ = call(t, s, "search", map[string]any{"text": "Marigld Static"}) // typo: trigram
+	if rows := out["rows"].([]any); len(rows) == 0 || rows[0].(map[string]any)["name"] != "Marigold Static" {
+		t.Fatalf("fuzzy search: %s", mustJSON(out))
+	}
+	if strings.Contains(mustJSON(out), `"search"`) {
+		t.Fatalf("the tsvector column leaked: %s", mustJSON(out))
+	}
+
+	out, _ = call(t, s, "list", map[string]any{"table": "artists", "year": 2027, "filters": map[string]string{"austin_local": "true"}})
+	if rows := out["rows"].([]any); len(rows) != 1 {
+		t.Fatalf("list: %s", mustJSON(out))
+	}
+	if _, isErr := call(t, s, "list", map[string]any{"table": "pg_authid"}); !isErr {
+		t.Fatal("list accepted an unknown table")
+	}
+	if _, isErr := call(t, s, "list", map[string]any{"table": "artists", "filters": map[string]string{"1=1; --": "x"}}); !isErr {
+		t.Fatal("list accepted an unknown column")
+	}
+
+	out, _ = call(t, s, "list_parties", map[string]any{"year": 2027, "date": "2027-03-14"})
+	rows := out["rows"].([]any)
+	if len(rows) != 2 || rows[0].(map[string]any)["name"] != "Comet Day Party" ||
+		mustJSON(rows[0].(map[string]any)["overlaps"]) != `["Static Night"]` {
+		t.Fatalf("list_parties: %s", mustJSON(out))
+	}
+	out, _ = call(t, s, "list_parties", map[string]any{"year": 2027, "free": true, "no_badge": true})
+	if rows := out["rows"].([]any); len(rows) != 2 {
+		t.Fatalf("list_parties free+no badge: %s", mustJSON(out))
+	}
+
+	out, _ = call(t, s, "query", map[string]any{"sql": "SELECT name, genre FROM artists WHERE austin_local ORDER BY name;"})
+	if mustJSON(out["rows"]) != `[{"genre":"Indie Rock","name":"The Velvet Comets"}]` {
+		t.Fatalf("query: %s", mustJSON(out))
+	}
+	for _, bad := range []string{
+		"INSERT INTO artists (year, name) VALUES (2027, 'x') RETURNING id",
+		"WITH d AS (DELETE FROM artists RETURNING *) SELECT * FROM d",
+		"SELECT 1; DROP TABLE artists",
+		"SELECT pg_sleep(10)",
+	} {
+		if out, isErr := call(t, s, "query", map[string]any{"sql": bad}); !isErr {
+			t.Errorf("query allowed %q: %s", bad, mustJSON(out))
+		}
+	}
+	out, _ = call(t, s, "query", map[string]any{"sql": "SELECT g FROM generate_series(1, 1000) g"})
+	if len(out["rows"].([]any)) != 500 || out["truncated"] != true {
+		t.Fatalf("row cap: %d rows", len(out["rows"].([]any)))
+	}
+
+	var ps *mcp.ListPromptsResult
+	for i := 0; i < 50; i++ {
+		if ps, err = s.ListPrompts(context.Background(), nil); err == nil && len(ps.Prompts) > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if ps == nil || len(ps.Prompts) != 1 || ps.Prompts[0].Name != "lineup-scrape" {
+		t.Fatalf("prompts: %+v %v", ps, err)
+	}
+	gp, err := s.GetPrompt(context.Background(), &mcp.GetPromptParams{Name: "lineup-scrape"})
+	if err != nil || gp.Messages[0].Content.(*mcp.TextContent).Text != "Check the lineup page." {
+		t.Fatalf("get prompt: %+v %v", gp, err)
+	}
+}
+
+func TestWrite(t *testing.T) {
+	srv, pool := setup(t)
+	ctx := context.Background()
+	reader, err := connect(t, srv, token(t, nil, key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if out, isErr := call(t, reader, "upsert_artist", map[string]any{"year": 2027, "name": "X"}); !isErr || !strings.Contains(out["error"].(string), "sxsw-write") {
+		t.Fatalf("a reader wrote: %v", out)
+	}
+
+	w, err := connect(t, srv, token(t, jwt.MapClaims{"groups": []string{"sxsw", "sxsw-write"}}, key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	res := func(out map[string]any, isErr bool) string {
+		if isErr {
+			t.Fatalf("error: %v", out["error"])
+		}
+		return out["result"].(string)
+	}
+	// new row, then a partial update, then the same again
+	if r := res(call(t, w, "upsert_artist", map[string]any{"year": 2027, "name": "New Band", "genre": "Jazz", "announced": "2026-12-20"})); r != "inserted" {
+		t.Fatalf("insert: %s", r)
+	}
+	if r := res(call(t, w, "upsert_artist", map[string]any{"year": 2027, "name": "New Band", "hometown": "Austin, TX"})); r != "changed" {
+		t.Fatalf("update: %s", r)
+	}
+	if r := res(call(t, w, "upsert_artist", map[string]any{"year": 2027, "name": "New Band", "hometown": "Austin, TX"})); r != "unchanged" {
+		t.Fatalf("same again: %s", r)
+	}
+	var genre, home string
+	var announced time.Time
+	pool.QueryRow(ctx, `SELECT genre, hometown, announced FROM artists WHERE name = 'New Band'`).Scan(&genre, &home, &announced)
+	if genre != "Jazz" || home != "Austin, TX" || announced.Format("2006-01-02") != "2026-12-20" {
+		t.Fatalf("row: %q %q %v", genre, home, announced)
+	}
+	// cancel a party by status; times as HH:MM
+	if r := res(call(t, w, "upsert_party", map[string]any{"year": 2027, "source_key": "comet-day", "status": "cancelled", "start_time": "15:00"})); r != "changed" {
+		t.Fatalf("cancel: %s", r)
+	}
+	out, _ := call(t, w, "list_parties", map[string]any{"year": 2027, "date": "2027-03-14"})
+	if rows := out["rows"].([]any); len(rows) != 1 {
+		t.Fatalf("a cancelled party is still listed: %s", mustJSON(out))
+	}
+	// a speaker without a session title is one row, however often it's written
+	for i := 0; i < 2; i++ {
+		call(t, w, "upsert_speaker", map[string]any{"year": 2027, "name": "Solo Speaker", "role": "Host"})
+	}
+	var n int
+	pool.QueryRow(ctx, `SELECT count(*) FROM speakers WHERE name = 'Solo Speaker'`).Scan(&n)
+	if n != 1 {
+		t.Fatalf("speaker rows: %d", n)
+	}
+	// bad values are refused by Postgres, not stored
+	if out, isErr := call(t, w, "upsert_artist", map[string]any{"year": 2027, "name": "Vague", "announced": "spring"}); !isErr {
+		t.Fatalf("bad date stored: %v", out)
+	}
+	if out, isErr := call(t, w, "upsert_party", map[string]any{"year": 2027, "source_key": "new-one"}); !isErr {
+		t.Fatalf("party without name and source stored: %v", out)
+	}
+	out, isErr := call(t, w, "log_refresh", map[string]any{"category": "artists", "added": 1, "changed": 2})
+	if isErr {
+		t.Fatal(out)
+	}
+	// updated_at moves on update (trigger)
+	var touched bool
+	pool.QueryRow(ctx, `SELECT updated_at > now() - interval '1 minute' FROM parties WHERE source_key = 'comet-day'`).Scan(&touched)
+	if !touched {
+		t.Fatal("updated_at not set on update")
+	}
+}
+
+func mustJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
