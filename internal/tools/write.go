@@ -100,14 +100,16 @@ type FilmArgs struct {
 }
 
 type VenueArgs struct {
-	Year    int     `json:"year" db:"year" key:""`
-	Name    string  `json:"name" db:"name" key:""`
-	Address *string `json:"address,omitempty" db:"address"`
-	Area    *string `json:"area,omitempty" db:"area"`
-	Roles   *string `json:"roles,omitempty" db:"roles"`
-	OnMap   *bool   `json:"on_map,omitempty" db:"on_map"`
-	Source  *string `json:"source,omitempty" db:"source"`
-	Notes   *string `json:"notes,omitempty" db:"notes"`
+	Year    int      `json:"year" db:"year" key:""`
+	Name    string   `json:"name" db:"name" key:""`
+	Address *string  `json:"address,omitempty" db:"address"`
+	Area    *string  `json:"area,omitempty" db:"area"`
+	Roles   *string  `json:"roles,omitempty" db:"roles"`
+	OnMap   *bool    `json:"on_map,omitempty" db:"on_map"`
+	Lat     *float64 `json:"lat,omitempty" db:"lat" jsonschema:"latitude, WGS 84; give lat and lng together"`
+	Lng     *float64 `json:"lng,omitempty" db:"lng" jsonschema:"longitude, WGS 84; give lat and lng together"`
+	Source  *string  `json:"source,omitempty" db:"source"`
+	Notes   *string  `json:"notes,omitempty" db:"notes"`
 }
 
 type AIResourceArgs struct {
@@ -304,9 +306,9 @@ func (t *Tools) RegisterWrite(s *mcp.Server) {
 	desc := " One row by its unique key; fields left out stay as they are. Returns inserted, changed or unchanged. Needs the sxsw-write group."
 	mcp.AddTool(s, &mcp.Tool{Name: "upsert_artist", Annotations: w("Add or update an artist"), Description: "Add or update an artist (key: year, name)." + desc}, upsertTool[ArtistArgs](t, "artists"))
 	mcp.AddTool(s, &mcp.Tool{Name: "upsert_speaker", Annotations: w("Add or update a speaker"), Description: "Add or update a speaker's session (key: year, name, session_title)." + desc}, upsertTool[SpeakerArgs](t, "speakers"))
-	mcp.AddTool(s, &mcp.Tool{Name: "upsert_party", Annotations: w("Add or update a party"), Description: "Add or update a party (key: year, source_key). To cancel one, set status to cancelled; there is no delete." + desc}, upsertTool[PartyArgs](t, "parties"))
+	mcp.AddTool(s, &mcp.Tool{Name: "upsert_party", Annotations: w("Add or update a party"), Description: "Add or update a party (key: year, source_key). To cancel one, set status to cancelled; there is no delete. venue links the party to the venue of that name (case and spacing ignored); unmatched names are in the unmatched_party_venues view." + desc}, upsertTool[PartyArgs](t, "parties"))
 	mcp.AddTool(s, &mcp.Tool{Name: "upsert_film", Annotations: w("Add or update a film"), Description: "Add or update a film (key: year, title)." + desc}, upsertTool[FilmArgs](t, "films"))
-	mcp.AddTool(s, &mcp.Tool{Name: "upsert_venue", Annotations: w("Add or update a venue"), Description: "Add or update a venue (key: year, name)." + desc}, upsertTool[VenueArgs](t, "venues"))
+	mcp.AddTool(s, &mcp.Tool{Name: "upsert_venue", Annotations: w("Add or update a venue"), Description: "Add or update a venue (key: year, name). Give lat and lng (WGS 84) together so it shows on the map; parties whose venue text matches the name link to it." + desc}, upsertTool[VenueArgs](t, "venues"))
 	mcp.AddTool(s, &mcp.Tool{Name: "upsert_ai_resource", Annotations: w("Add or update an AI resource"), Description: "Add or update an AI resource (key: year, name)." + desc}, upsertTool[AIResourceArgs](t, "ai_resources"))
 	f := false
 	mcp.AddTool(s, &mcp.Tool{Name: "log_refresh", Annotations: &mcp.ToolAnnotations{DestructiveHint: &f, Title: "Log a refresh run"},

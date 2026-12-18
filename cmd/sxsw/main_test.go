@@ -63,7 +63,10 @@ func setup(t *testing.T) (*httptest.Server, *pgxpool.Pool) {
 	t.Cleanup(pool.Close)
 	seed(t, pool)
 	keys := func(tok *jwt.Token) (any, error) { return &key.PublicKey, nil }
-	mux, err := newMux(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), pool, public, issuer, "", []string{"sxsw"}, []string{"sxsw-write"}, keys)
+	mux, err := newMux(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), pool, config{
+		public: public, issuer: issuer, readGroups: []string{"sxsw"}, writeGroups: []string{"sxsw-write"},
+		apiPrefix: "/sxsw/api", apiAudience: "sxsw-web",
+	}, keys)
 	if err != nil {
 		t.Fatal(err)
 	}

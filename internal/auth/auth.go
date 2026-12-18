@@ -1,7 +1,7 @@
 // Package auth checks Rauthy access tokens again behind the api-auth Worker, with the
 // same rules (app_deploy docs/api-design.md): signature against Rauthy's JWKS, issuer,
-// expiry (60 s leeway), typ Bearer, this server's URL in aud (RFC 8707), and the
-// groups. Fails closed: a token that doesn't pass every check gets nothing.
+// expiry (60 s leeway), typ Bearer, the expected aud (the MCP URL per RFC 8707, or the
+// web client id for the JSON API), and the groups. Fails closed: a token that doesn't pass every check gets nothing.
 package auth
 
 import (
@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/MicahParks/keyfunc/v3"
@@ -28,7 +29,7 @@ const (
 type Config struct {
 	Issuer      string   // https://auth.bjerre.io/auth/v1/
 	JWKSURL     string   // https://auth.bjerre.io/auth/v1/oidc/certs
-	Audience    string   // https://api.bjerre.io/mcp/sxsw
+	Audience    string   // https://api.bjerre.io/mcp/sxsw (MCP) or sxsw-web (JSON API)
 	ReadGroups  []string // any of these: read tools
 	WriteGroups []string // any of these: write tools as well
 }
@@ -143,4 +144,43 @@ func (v *Verifier) Middleware(resourceMetadataURL string) func(http.Handler) htt
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), whoKey{}, who)))
 		}))
 	}
+}
+
+// JSONMiddleware is for the plain JSON API (no MCP discovery): 401 with a bare Bearer
+// challenge for a missing or invalid token, 403 outside the read groups. Handlers get
+// the caller from FromContext.
+func (v *Verifier) JSONMiddleware(next http.Handler) http.Handler {
+	fail := func(w http.ResponseWriter, status int, code, desc string) {
+		if status == http.StatusUnauthorized {
+			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer error=%q`, code))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		fmt.Fprintf(w, "{\"error\":%q,\"error_description\":%q}\n", code, desc)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := r.Header.Get("Authorization")
+		tok, ok := strings.CutPrefix(h, "Bearer ")
+		if !ok || tok == "" {
+			fail(w, http.StatusUnauthorized, "invalid_request", "missing bearer token")
+			return
+		}
+		c, err := v.Parse(tok)
+		if err != nil {
+			fail(w, http.StatusUnauthorized, "invalid_token", "token rejected")
+			return
+		}
+		who := &Who{
+			Subject:  c.Subject,
+			Email:    c.Email,
+			Client:   c.Azp,
+			CanRead:  anyOf(c.Groups, v.cfg.ReadGroups) || anyOf(c.Groups, v.cfg.WriteGroups),
+			CanWrite: anyOf(c.Groups, v.cfg.WriteGroups),
+		}
+		if !who.CanRead {
+			fail(w, http.StatusForbidden, "insufficient_scope", "not allowed")
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), whoKey{}, who)))
+	})
 }

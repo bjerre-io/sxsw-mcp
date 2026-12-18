@@ -8,6 +8,8 @@
 //	JWKS_URL        https://auth.bjerre.io/auth/v1/oidc/certs
 //	READ_GROUPS     sxsw            (comma-separated)
 //	WRITE_GROUPS    sxsw-write
+//	API_PREFIX      /sxsw/api       (the JSON API for sxsw-web; unset: off)
+//	API_AUDIENCE    sxsw-web        (the Rauthy client whose tokens the JSON API takes)
 package main
 
 import (
@@ -23,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bjerre-io/sxsw-mcp/internal/api"
 	"github.com/bjerre-io/sxsw-mcp/internal/auth"
 	"github.com/bjerre-io/sxsw-mcp/internal/store"
 	"github.com/bjerre-io/sxsw-mcp/internal/tools"
@@ -73,8 +76,11 @@ func run(log *slog.Logger) error {
 	}
 	defer db.Close()
 
-	mux, err := newMux(ctx, log, db, public, issuer, env("JWKS_URL", strings.TrimSuffix(issuer, "/")+"/oidc/certs"),
-		list(env("READ_GROUPS", "sxsw")), list(env("WRITE_GROUPS", "sxsw-write")), nil)
+	mux, err := newMux(ctx, log, db, config{
+		public: public, issuer: issuer, jwksURL: env("JWKS_URL", strings.TrimSuffix(issuer, "/")+"/oidc/certs"),
+		readGroups: list(env("READ_GROUPS", "sxsw")), writeGroups: list(env("WRITE_GROUPS", "sxsw-write")),
+		apiPrefix: os.Getenv("API_PREFIX"), apiAudience: env("API_AUDIENCE", "sxsw-web"),
+	}, nil)
 	if err != nil {
 		return err
 	}
@@ -93,10 +99,16 @@ func run(log *slog.Logger) error {
 	return nil
 }
 
-// newMux: the health route, the protected-resource metadata, and the MCP endpoint
-// behind the token check. keys is for tests (nil: Rauthy's JWKS at jwksURL).
-func newMux(ctx context.Context, log *slog.Logger, db *pgxpool.Pool, public, issuer, jwksURL string,
-	readGroups, writeGroups []string, keys jwt.Keyfunc) (*http.ServeMux, error) {
+type config struct {
+	public, issuer, jwksURL string
+	readGroups, writeGroups []string
+	apiPrefix, apiAudience  string
+}
+
+// newMux: the health route, the protected-resource metadata, the MCP endpoint and the
+// JSON API, each behind its token check. keys is for tests (nil: Rauthy's JWKS).
+func newMux(ctx context.Context, log *slog.Logger, db *pgxpool.Pool, cfg config, keys jwt.Keyfunc) (*http.ServeMux, error) {
+	public, issuer, jwksURL, readGroups, writeGroups := cfg.public, cfg.issuer, cfg.jwksURL, cfg.readGroups, cfg.writeGroups
 	pu, err := url.Parse(public)
 	if err != nil || pu.Path == "" {
 		return nil, fmt.Errorf("PUBLIC_URL %q: need a URL with a path", public)
@@ -145,5 +157,24 @@ func newMux(ctx context.Context, log *slog.Logger, db *pgxpool.Pool, public, iss
 	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true, DisableLocalhostProtection: true, Logger: log})
 	mux.Handle(prefix, verifier.Middleware(metadataURL)(mcpHandler))
+
+	// The JSON API takes tokens issued to the web client (aud sxsw-web), not MCP ones.
+	if p := strings.TrimSuffix(cfg.apiPrefix, "/"); p != "" {
+		if !strings.HasPrefix(p, "/") || p == prefix || strings.HasPrefix(p, prefix+"/") || strings.HasPrefix(prefix, p+"/") {
+			return nil, fmt.Errorf("API_PREFIX %q: need a path of its own, apart from %s", cfg.apiPrefix, prefix)
+		}
+		if cfg.apiAudience == "" {
+			return nil, errors.New("API_AUDIENCE is empty")
+		}
+		apiVerifier, err := auth.New(ctx, auth.Config{
+			Issuer: issuer, JWKSURL: jwksURL, Audience: cfg.apiAudience,
+			ReadGroups: readGroups, WriteGroups: writeGroups,
+		}, keys)
+		if err != nil {
+			return nil, err
+		}
+		a := &api.API{DB: db, Log: log}
+		mux.Handle(p+"/", apiVerifier.JSONMiddleware(http.StripPrefix(p, a.Handler())))
+	}
 	return mux, nil
 }

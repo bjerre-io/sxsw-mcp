@@ -17,12 +17,36 @@ Write (group `sxsw-write`): `upsert_artist`, `upsert_speaker`, `upsert_party`,
 `upsert_film`, `upsert_venue`, `upsert_ai_resource`, `log_refresh`. No deletes.
 The `prompts` table is served as MCP prompts.
 
+Venues have `lat`/`lng` (set both or neither). A party links to the venue of the same
+year whose name matches its `venue` text, ignoring case and spacing (`parties.venue_id`,
+kept up to date by triggers). Names with no match are in the `unmatched_party_venues`
+view.
+
+## JSON API
+For the web app (sxsw-web). It's off unless `API_PREFIX` is set (the fleet uses
+`/sxsw/api`), and read-only:
+- `GET /v1/years`: the years with data.
+- `GET /v1/venues?year=`: a GeoJSON FeatureCollection of the venues that have
+  coordinates, plus `unplaced` (no coordinates) and `unmatched` (party venue names with
+  no venue row).
+- `GET /v1/parties?year=&date=&venue_id=&free=1&no_badge=1&include_cancelled=1`: in
+  start-time order, each with the same day's overlapping parties (an end time before
+  the start time counts as past midnight).
+
+Routes name their columns: no notes, sources or source keys. Responses are
+`Cache-Control: private, max-age=60`.
+
 ## Auth
 A request needs a bearer access token from the configured issuer, signed with a key
 from its JWKS, with this server's URL in `aud` (RFC 8707), `typ` = `Bearer`, a user
 (`sub`), and a group from `READ_GROUPS`. Unauthenticated requests get 401 with
 `resource_metadata` (RFC 9728), served at
 `/.well-known/oauth-protected-resource/<path>`.
+
+The JSON API applies the same checks, except that `aud` must be `API_AUDIENCE`, the
+web client's id (`sxsw-web`). MCP tokens don't work there, and web tokens don't work on
+MCP. Without a valid token it returns a plain 401 (no MCP discovery); outside the
+groups, 403.
 
 ## Database
 Role `sxsw` owns database `sxsw` and must be a member of `sxsw_read` (NOLOGIN), which
