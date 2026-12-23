@@ -1,0 +1,508 @@
+// Package enrich ties showcase artists to MusicBrainz and Deezer: which entry is theirs,
+// how sure that is, MusicBrainz tags, and Deezer fan counts. Neither source needs a key.
+// Last.fm is not here: it is written by a Claude routine through record_lastfm.
+//
+// Rules (docver set sxsw-artist-insights, design.md "Identity"):
+//   - MusicBrainz: same name (or alias), same country, and a second thing agreeing (the
+//     hometown city in the entry's area or disambiguation, or a tag matching the genre).
+//     Country alone is uncertain.
+//   - Deezer: the id from MusicBrainz's URL relations settles it. Otherwise a single
+//     same-name Deezer artist whose top tracks share a title with the MusicBrainz
+//     recordings; several same-name artists are shared_name; no overlap is uncertain.
+//   - A lookup that fails (5xx, 429, network) is retried with backoff, then skipped:
+//     nothing is written for it, never not_found.
+//   - Rows a person settled (how = 'person') are not overwritten.
+package enrich
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type Config struct {
+	MusicBrainz string        // https://musicbrainz.org/ws/2
+	Deezer      string        // https://api.deezer.com
+	UserAgent   string        // MusicBrainz asks for a descriptive one
+	MBInterval  time.Duration // at most one request per this (MusicBrainz: 1 s)
+	Backoff     []time.Duration
+	HTTP        *http.Client
+	Log         *slog.Logger
+}
+
+// Defaults: the public services. network is "" (IPv6 or IPv4) or "tcp4": MusicBrainz
+// answers 503 to some IPv6 ranges (apps-1's, 2026-12-22) and works over IPv4.
+func Defaults(userAgent, network string, log *slog.Logger) Config {
+	client := &http.Client{Timeout: 30 * time.Second}
+	if network != "" {
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		d := &net.Dialer{Timeout: 10 * time.Second}
+		tr.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) { return d.DialContext(ctx, network, addr) }
+		client.Transport = tr
+	}
+	return Config{
+		MusicBrainz: "https://musicbrainz.org/ws/2",
+		Deezer:      "https://api.deezer.com",
+		UserAgent:   userAgent,
+		MBInterval:  1100 * time.Millisecond,
+		Backoff:     []time.Duration{3 * time.Second, 10 * time.Second, 30 * time.Second},
+		HTTP:        client,
+		Log:         log,
+	}
+}
+
+// Summary of a run, also written to refresh_log.
+type Summary struct {
+	Artists   int            `json:"artists"`
+	MB        map[string]int `json:"musicbrainz"`
+	Deezer    map[string]int `json:"deezer"`
+	Kept      int            `json:"kept_person"`
+	Errors    int            `json:"errors"`
+	Snapshots int            `json:"fan_snapshots"`
+}
+
+var errTransient = errors.New("source unavailable")
+
+type runner struct {
+	cfg    Config
+	lastMB time.Time
+}
+
+func (r *runner) get(ctx context.Context, rawURL string, mb bool, out any) error {
+	tries := append([]time.Duration{0}, r.cfg.Backoff...)
+	var last error
+	for _, wait := range tries {
+		if wait > 0 {
+			select {
+			case <-time.After(wait):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		if mb {
+			if d := r.cfg.MBInterval - time.Since(r.lastMB); d > 0 {
+				time.Sleep(d)
+			}
+			r.lastMB = time.Now()
+		}
+		req, _ := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
+		req.Header.Set("User-Agent", r.cfg.UserAgent)
+		req.Header.Set("Accept", "application/json")
+		res, err := r.cfg.HTTP.Do(req)
+		if err != nil {
+			last = err
+			continue
+		}
+		body, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
+		res.Body.Close()
+		if res.StatusCode == 429 || res.StatusCode >= 500 || err != nil {
+			last = fmt.Errorf("%s: %s", rawURL, res.Status)
+			continue
+		}
+		if res.StatusCode != 200 {
+			return fmt.Errorf("%s: %s", rawURL, res.Status)
+		}
+		return json.Unmarshal(body, out)
+	}
+	return fmt.Errorf("%w: %v", errTransient, last)
+}
+
+// norm: what two spellings of a name have in common: case, accents, punctuation and
+// spacing don't count; & is "and", ¥ is y (M¥SS KETA).
+func norm(s string) string {
+	var b strings.Builder
+	for _, c := range strings.ToLower(strings.ReplaceAll(s, "&", "and")) {
+		if f, ok := fold[c]; ok {
+			c = f
+		}
+		if unicode.IsLetter(c) || unicode.IsDigit(c) {
+			b.WriteRune(c)
+		}
+	}
+	return b.String()
+}
+
+var fold = func() map[rune]rune {
+	m := map[rune]rune{'¥': 'y'}
+	for base, accented := range map[rune]string{
+		'a': "áàâäãåā", 'e': "éèêëē", 'i': "íìîïī", 'o': "óòôöõøō", 'u': "úùûüū",
+		'n': "ñ", 'c': "ç", 'y': "ýÿ", 's': "š", 'z': "ž",
+	} {
+		for _, c := range accented {
+			m[c] = base
+		}
+	}
+	return m
+}()
+
+// Countries as the tracker writes them, to ISO 3166-1. MusicBrainz files UK acts under
+// GB or under England/Scotland/Wales/Northern Ireland (XE, XS, XW, XI).
+var countryCode = map[string]string{
+	"USA": "US", "UK": "GB", "Mexico": "MX", "Chile": "CL", "New Zealand": "NZ",
+	"Netherlands": "NL", "Japan": "JP", "Ireland": "IE", "Sweden": "SE", "South Korea": "KR",
+	"Italy": "IT", "Hungary": "HU", "Germany": "DE", "Canada": "CA", "Iceland": "IS",
+	"Serbia": "RS", "Portugal": "PT", "Australia": "AU", "Denmark": "DK", "Indonesia": "ID",
+	"France": "FR", "Spain": "ES", "Brazil": "BR", "Argentina": "AR", "Colombia": "CO",
+	"Norway": "NO", "Finland": "FI", "Belgium": "BE", "Switzerland": "CH", "Austria": "AT",
+	"Poland": "PL", "Taiwan": "TW", "China": "CN", "India": "IN", "South Africa": "ZA",
+	"Nigeria": "NG", "Ghana": "GH", "Philippines": "PH", "Thailand": "TH", "Israel": "IL",
+	"Estonia": "EE", "Ukraine": "UA", "Czech Republic": "CZ", "Greece": "GR", "Puerto Rico": "PR",
+}
+
+func countryOK(tracker, mb string) bool {
+	cc := countryCode[tracker]
+	if cc == "" || mb == "" {
+		return false
+	}
+	if cc == "GB" {
+		return strings.Contains("GB XE XS XW XI", mb)
+	}
+	return mb == cc
+}
+
+type mbArtist struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Country        string `json:"country"`
+	Disambiguation string `json:"disambiguation"`
+	Area           *struct {
+		Name string `json:"name"`
+	} `json:"area"`
+	BeginArea *struct {
+		Name string `json:"name"`
+	} `json:"begin-area"`
+	Aliases []struct {
+		Name string `json:"name"`
+	} `json:"aliases"`
+	Tags []struct {
+		Name  string `json:"name"`
+		Count int    `json:"count"`
+	} `json:"tags"`
+}
+
+type artist struct {
+	id                             int64
+	name, country, hometown, genre string
+	mbPerson, dzPerson             bool
+	mbid                           string // a person's MBID, if settled
+}
+
+// genreTokens: the tracker's free-text genre in pieces ("post-punk / darkwave").
+func genreTokens(g string) []string {
+	var out []string
+	for _, p := range regexp.MustCompile(`[,/&;]| and `).Split(strings.ToLower(g), -1) {
+		if p = strings.TrimSpace(p); len(p) >= 3 {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func tagAgrees(a mbArtist, genre string) bool {
+	for _, tok := range genreTokens(genre) {
+		for _, t := range a.Tags {
+			tag := strings.ToLower(t.Name)
+			if tag == tok || (len(tag) >= 4 && strings.Contains(tok, tag)) || (len(tok) >= 4 && strings.Contains(tag, tok)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func cityAgrees(a mbArtist, hometown string) bool {
+	city := strings.ToLower(strings.TrimSpace(strings.Split(hometown, ",")[0]))
+	if len(city) < 3 {
+		return false
+	}
+	for _, s := range []string{a.Disambiguation, name(a.Area), name(a.BeginArea)} {
+		if strings.Contains(strings.ToLower(s), city) {
+			return true
+		}
+	}
+	return false
+}
+
+func name(x *struct {
+	Name string `json:"name"`
+}) string {
+	if x == nil {
+		return ""
+	}
+	return x.Name
+}
+
+type identity struct {
+	match, externalID, externalName, how, note string
+}
+
+// musicbrainz finds the artist's MusicBrainz entry.
+func (r *runner) musicbrainz(ctx context.Context, a artist) (identity, *mbArtist, error) {
+	var res struct {
+		Artists []mbArtist `json:"artists"`
+	}
+	q := url.QueryEscape(fmt.Sprintf(`artist:"%s"`, strings.ReplaceAll(a.name, `"`, ``)))
+	if err := r.get(ctx, fmt.Sprintf("%s/artist?query=%s&fmt=json&limit=10", r.cfg.MusicBrainz, q), true, &res); err != nil {
+		return identity{}, nil, err
+	}
+	var same, sure []mbArtist
+	var hows []string
+	for _, c := range res.Artists {
+		named := norm(c.Name) == norm(a.name)
+		for _, al := range c.Aliases {
+			named = named || norm(al.Name) == norm(a.name)
+		}
+		if !named || !countryOK(a.country, c.Country) {
+			continue
+		}
+		same = append(same, c)
+		switch {
+		case cityAgrees(c, a.hometown):
+			sure, hows = append(sure, c), append(hows, "country+city")
+		case tagAgrees(c, a.genre):
+			sure, hows = append(sure, c), append(hows, "country+tag")
+		}
+	}
+	switch {
+	case len(sure) == 1:
+		return identity{"match", sure[0].ID, sure[0].Name, hows[0], sure[0].Disambiguation}, &sure[0], nil
+	case len(sure) > 1:
+		return identity{"uncertain", "", "", "", fmt.Sprintf("%d entries in %s agree", len(sure), a.country)}, nil, nil
+	case len(same) > 0:
+		return identity{"uncertain", same[0].ID, same[0].Name, "country", fmt.Sprintf("%d same-name in %s, nothing else agrees: %s", len(same), a.country, same[0].Disambiguation)}, nil, nil
+	}
+	return identity{match: "not_found"}, nil, nil
+}
+
+var deezerLink = regexp.MustCompile(`deezer\.com/(?:[a-z]{2}/)?artist/(\d+)`)
+
+type dzArtist struct {
+	ID    int64  `json:"id"`
+	Name  string `json:"name"`
+	NbFan int    `json:"nb_fan"`
+}
+
+// deezer finds the artist's Deezer entry; fans is set for a match.
+func (r *runner) deezer(ctx context.Context, a artist, mbid string) (identity, int, error) {
+	if mbid != "" {
+		var rel struct {
+			Relations []struct {
+				URL struct {
+					Resource string `json:"resource"`
+				} `json:"url"`
+			} `json:"relations"`
+		}
+		if err := r.get(ctx, fmt.Sprintf("%s/artist/%s?inc=url-rels&fmt=json", r.cfg.MusicBrainz, mbid), true, &rel); err != nil {
+			return identity{}, 0, err
+		}
+		for _, x := range rel.Relations {
+			if m := deezerLink.FindStringSubmatch(x.URL.Resource); m != nil {
+				var d dzArtist
+				if err := r.get(ctx, fmt.Sprintf("%s/artist/%s", r.cfg.Deezer, m[1]), false, &d); err != nil {
+					return identity{}, 0, err
+				}
+				return identity{"match", m[1], d.Name, "mb-link", ""}, d.NbFan, nil
+			}
+		}
+	}
+	var s struct {
+		Data []dzArtist `json:"data"`
+	}
+	if err := r.get(ctx, fmt.Sprintf("%s/search/artist?q=%s&limit=10", r.cfg.Deezer, url.QueryEscape(a.name)), false, &s); err != nil {
+		return identity{}, 0, err
+	}
+	var same []dzArtist
+	for _, d := range s.Data {
+		if norm(d.Name) == norm(a.name) {
+			same = append(same, d)
+		}
+	}
+	switch {
+	case len(same) == 0:
+		return identity{match: "not_found"}, 0, nil
+	case len(same) > 1:
+		return identity{"shared_name", "", same[0].Name, "name", fmt.Sprintf("%d Deezer artists of this name", len(same))}, 0, nil
+	}
+	d := same[0]
+	id := fmt.Sprint(d.ID)
+	if mbid == "" {
+		return identity{"uncertain", id, d.Name, "name", "one Deezer artist of this name; no MusicBrainz entry to check it against"}, 0, nil
+	}
+	ok, err := r.sharedTrack(ctx, id, mbid)
+	if err != nil {
+		return identity{}, 0, err
+	}
+	if !ok {
+		return identity{"uncertain", id, d.Name, "name", "one Deezer artist of this name; no top track among the MusicBrainz recordings"}, 0, nil
+	}
+	return identity{"match", id, d.Name, "tracks", ""}, d.NbFan, nil
+}
+
+// sharedTrack: does one of the Deezer artist's top tracks appear among the MusicBrainz
+// artist's recordings?
+func (r *runner) sharedTrack(ctx context.Context, dzID, mbid string) (bool, error) {
+	var top struct {
+		Data []struct {
+			Title string `json:"title"`
+		} `json:"data"`
+	}
+	if err := r.get(ctx, fmt.Sprintf("%s/artist/%s/top?limit=10", r.cfg.Deezer, dzID), false, &top); err != nil {
+		return false, err
+	}
+	var recs struct {
+		Recordings []struct {
+			Title string `json:"title"`
+		} `json:"recordings"`
+	}
+	if err := r.get(ctx, fmt.Sprintf("%s/recording?artist=%s&limit=100&fmt=json", r.cfg.MusicBrainz, mbid), true, &recs); err != nil {
+		return false, err
+	}
+	titles := map[string]bool{}
+	for _, x := range recs.Recordings {
+		titles[norm(x.Title)] = true
+	}
+	for _, x := range top.Data {
+		if t := norm(x.Title); t != "" && titles[t] {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// Run enriches every artist of a year and logs the run in refresh_log.
+func Run(ctx context.Context, pool *pgxpool.Pool, year int, cfg Config) (Summary, error) {
+	r := &runner{cfg: cfg}
+	sum := Summary{MB: map[string]int{}, Deezer: map[string]int{}}
+	rows, err := pool.Query(ctx, `
+		SELECT a.id, a.name, coalesce(a.country, ''), coalesce(a.hometown, ''), coalesce(a.genre, ''),
+		       coalesce(mb.how = 'person', false), coalesce(dz.how = 'person', false),
+		       CASE WHEN mb.how = 'person' AND mb.match = 'match' THEN coalesce(mb.external_id, '') ELSE '' END
+		FROM artists a
+		LEFT JOIN artist_ids mb ON mb.artist_id = a.id AND mb.source = 'musicbrainz'
+		LEFT JOIN artist_ids dz ON dz.artist_id = a.id AND dz.source = 'deezer'
+		WHERE a.year = $1 ORDER BY a.name`, year)
+	if err != nil {
+		return sum, err
+	}
+	artists, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (artist, error) {
+		var a artist
+		err := row.Scan(&a.id, &a.name, &a.country, &a.hometown, &a.genre, &a.mbPerson, &a.dzPerson, &a.mbid)
+		return a, err
+	})
+	if err != nil {
+		return sum, err
+	}
+	today := time.Now().UTC().Format(time.DateOnly)
+	for _, a := range artists {
+		if err := ctx.Err(); err != nil {
+			return sum, err
+		}
+		sum.Artists++
+		log := cfg.Log.With("artist", a.name)
+		mbid := a.mbid
+		if a.mbPerson {
+			sum.Kept++
+		} else {
+			id, entry, err := r.musicbrainz(ctx, a)
+			if err != nil {
+				log.Warn("musicbrainz", "err", err)
+				sum.Errors++
+				continue // without MusicBrainz the Deezer check can't be done either
+			}
+			sum.MB[id.match]++
+			if err := writeID(ctx, pool, a.id, "musicbrainz", id, today); err != nil {
+				return sum, err
+			}
+			if entry != nil {
+				mbid = entry.ID
+				if err := writeTags(ctx, pool, a.id, entry, today); err != nil {
+					return sum, err
+				}
+			}
+		}
+		if a.dzPerson {
+			sum.Kept++
+			continue
+		}
+		id, fans, err := r.deezer(ctx, a, mbid)
+		if err != nil {
+			log.Warn("deezer", "err", err)
+			sum.Errors++
+			continue
+		}
+		sum.Deezer[id.match]++
+		if err := writeID(ctx, pool, a.id, "deezer", id, today); err != nil {
+			return sum, err
+		}
+		if id.match == "match" {
+			if _, err := pool.Exec(ctx, `
+				INSERT INTO artist_stats (artist_id, source, taken, fans) VALUES ($1, 'deezer', $2, $3)
+				ON CONFLICT (artist_id, source, taken) DO UPDATE SET fans = EXCLUDED.fans`, a.id, today, fans); err != nil {
+				return sum, err
+			}
+			sum.Snapshots++
+		}
+	}
+	notes, _ := json.Marshal(sum)
+	_, err = pool.Exec(ctx, `INSERT INTO refresh_log (category, added, changed, notes) VALUES ('artist-sources', $1, 0, $2)`,
+		sum.Snapshots, fmt.Sprintf("year %d, MusicBrainz + Deezer: %s", year, notes))
+	return sum, err
+}
+
+func nullable(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+func writeID(ctx context.Context, pool *pgxpool.Pool, artistID int64, source string, id identity, today string) error {
+	_, err := pool.Exec(ctx, `
+		INSERT INTO artist_ids (artist_id, source, external_id, external_name, match, how, note, checked)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		ON CONFLICT (artist_id, source) DO UPDATE SET external_id = EXCLUDED.external_id,
+		  external_name = EXCLUDED.external_name, match = EXCLUDED.match, how = EXCLUDED.how,
+		  note = EXCLUDED.note, checked = EXCLUDED.checked
+		WHERE artist_ids.how IS DISTINCT FROM 'person'`,
+		artistID, source, nullable(id.externalID), nullable(id.externalName), id.match, nullable(id.how), nullable(id.note), today)
+	return err
+}
+
+// writeTags replaces the artist's MusicBrainz tags, weights relative to the top count.
+func writeTags(ctx context.Context, pool *pgxpool.Pool, artistID int64, e *mbArtist, today string) error {
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `DELETE FROM artist_tags WHERE artist_id = $1 AND source = 'musicbrainz'`, artistID); err != nil {
+			return err
+		}
+		top := 0
+		for _, t := range e.Tags {
+			top = max(top, t.Count)
+		}
+		seen := map[string]bool{}
+		for _, t := range e.Tags {
+			tag := strings.ToLower(strings.TrimSpace(t.Name))
+			if tag == "" || t.Count <= 0 || seen[tag] {
+				continue
+			}
+			seen[tag] = true
+			if _, err := tx.Exec(ctx, `INSERT INTO artist_tags (artist_id, source, tag, weight, taken) VALUES ($1, 'musicbrainz', $2, $3, $4)`,
+				artistID, tag, float64(t.Count)/float64(top), today); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}

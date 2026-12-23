@@ -10,6 +10,9 @@
 //	WRITE_GROUPS    sxsw-write
 //	API_PREFIX      /sxsw/api       (the JSON API for sxsw-web; unset: off)
 //	API_AUDIENCE    sxsw-web        (the Rauthy client whose tokens the JSON API takes)
+//	ENRICH_EVERY    168h            (MusicBrainz/Deezer enrichment in the background; 0: only on request)
+//	ENRICH_USER_AGENT               (sent to MusicBrainz and Deezer; default sxsw/<version>)
+//	ENRICH_NETWORK                  (tcp4: reach MusicBrainz and Deezer over IPv4 only)
 package main
 
 import (
@@ -27,6 +30,7 @@ import (
 
 	"github.com/bjerre-io/sxsw-mcp/internal/api"
 	"github.com/bjerre-io/sxsw-mcp/internal/auth"
+	"github.com/bjerre-io/sxsw-mcp/internal/enrich"
 	"github.com/bjerre-io/sxsw-mcp/internal/store"
 	"github.com/bjerre-io/sxsw-mcp/internal/tools"
 	"github.com/golang-jwt/jwt/v5"
@@ -76,10 +80,20 @@ func run(log *slog.Logger) error {
 	}
 	defer db.Close()
 
+	every, err := time.ParseDuration(env("ENRICH_EVERY", "168h"))
+	if err != nil {
+		return fmt.Errorf("ENRICH_EVERY: %w", err)
+	}
+	bg := &enrich.Background{Pool: db, Cfg: enrich.Defaults(env("ENRICH_USER_AGENT", "sxsw/"+version), os.Getenv("ENRICH_NETWORK"), log)}
+	if every > 0 {
+		go bg.Schedule(ctx, every)
+	}
+
 	mux, err := newMux(ctx, log, db, config{
 		public: public, issuer: issuer, jwksURL: env("JWKS_URL", strings.TrimSuffix(issuer, "/")+"/oidc/certs"),
 		readGroups: list(env("READ_GROUPS", "sxsw")), writeGroups: list(env("WRITE_GROUPS", "sxsw-write")),
 		apiPrefix: os.Getenv("API_PREFIX"), apiAudience: env("API_AUDIENCE", "sxsw-web"),
+		enrich: bg,
 	}, nil)
 	if err != nil {
 		return err
@@ -103,6 +117,7 @@ type config struct {
 	public, issuer, jwksURL string
 	readGroups, writeGroups []string
 	apiPrefix, apiAudience  string
+	enrich                  *enrich.Background
 }
 
 // newMux: the health route, the protected-resource metadata, the MCP endpoint and the
@@ -125,7 +140,7 @@ func newMux(ctx context.Context, log *slog.Logger, db *pgxpool.Pool, cfg config,
 		return nil, err
 	}
 
-	t := &tools.Tools{DB: db, Log: log}
+	t := &tools.Tools{DB: db, Log: log, Enrich: cfg.enrich, Ctx: ctx}
 	server := mcp.NewServer(&mcp.Implementation{Name: "sxsw", Title: "SXSW tracker", Version: version}, &mcp.ServerOptions{
 		Instructions: "The SXSW tracker: artists, speakers, parties, films, venues for each festival year. " +
 			"Start with search or list_parties; use schema then query for anything else.",

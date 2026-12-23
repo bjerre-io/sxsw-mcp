@@ -1,0 +1,146 @@
+package enrich
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bjerre-io/sxsw-mcp/internal/pgtest"
+	"github.com/bjerre-io/sxsw-mcp/internal/store"
+)
+
+func TestNorm(t *testing.T) {
+	for a, b := range map[string]string{"M¥SS KETA": "myss keta", "Máquina": "MAQUINA", "Joe & Bob": "joe and bob", "Black Nylon.": "black nylon"} {
+		if norm(a) != norm(b) {
+			t.Errorf("norm(%q) = %q, norm(%q) = %q", a, norm(a), b, norm(b))
+		}
+	}
+}
+
+// fake MusicBrainz and Deezer, with the cases the 2026-12-22 trial met.
+func fakes(t *testing.T) (*httptest.Server, *httptest.Server) {
+	js := func(w http.ResponseWriter, v any) { json.NewEncoder(w).Encode(v) }
+	mb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("query")
+		switch {
+		case strings.Contains(q, "Flaky"):
+			http.Error(w, "busy", 503)
+		case r.URL.Path == "/artist" && strings.Contains(q, "Black Nylon"):
+			js(w, map[string]any{"artists": []any{
+				map[string]any{"id": "mb-bn", "name": "Black Nylon", "country": "IE", "disambiguation": "Band from Dublin",
+					"tags": []any{map[string]any{"name": "rock", "count": 2}, map[string]any{"name": "alt-rock", "count": 1}}},
+				map[string]any{"id": "mb-bn2", "name": "Black Nylon", "country": "US"},
+			}})
+		case r.URL.Path == "/artist" && strings.Contains(q, "gash"):
+			js(w, map[string]any{"artists": []any{map[string]any{"id": "mb-gash", "name": "Gash", "country": "US", "disambiguation": "Oregon Death Metal"}}})
+		case r.URL.Path == "/artist" && strings.Contains(q, "Two Tracks"):
+			js(w, map[string]any{"artists": []any{map[string]any{"id": "mb-tt", "name": "Two Tracks", "country": "GB", "area": map[string]any{"name": "Leeds"}}}})
+		case r.URL.Path == "/artist":
+			js(w, map[string]any{"artists": []any{}})
+		case r.URL.Path == "/artist/mb-bn":
+			js(w, map[string]any{"relations": []any{map[string]any{"url": map[string]any{"resource": "https://www.deezer.com/artist/777"}}}})
+		case strings.HasPrefix(r.URL.Path, "/artist/"):
+			js(w, map[string]any{"relations": []any{}})
+		case r.URL.Path == "/recording":
+			js(w, map[string]any{"recordings": []any{map[string]any{"title": "Song One"}, map[string]any{"title": "Other"}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	dz := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("q")
+		switch {
+		case r.URL.Path == "/artist/777":
+			js(w, map[string]any{"id": 777, "name": "Black Nylon", "nb_fan": 40})
+		case r.URL.Path == "/artist/55/top":
+			js(w, map[string]any{"data": []any{map[string]any{"title": "Song One (Radio Edit)"}, map[string]any{"title": "song one"}}})
+		case r.URL.Path == "/search/artist" && q == "Two Tracks":
+			js(w, map[string]any{"data": []any{map[string]any{"id": 55, "name": "Two Tracks", "nb_fan": 12}}})
+		case r.URL.Path == "/search/artist" && q == "gash":
+			js(w, map[string]any{"data": []any{map[string]any{"id": 1, "name": "Gash"}, map[string]any{"id": 2, "name": "GASH"}}})
+		case r.URL.Path == "/search/artist":
+			js(w, map[string]any{"data": []any{}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(mb.Close)
+	t.Cleanup(dz.Close)
+	return mb, dz
+}
+
+func TestRun(t *testing.T) {
+	ctx := context.Background()
+	pool, err := store.Open(ctx, pgtest.Start(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	for _, a := range [][4]string{
+		{"Black Nylon.", "Ireland", "Dublin, Ireland", "alt-rock"},
+		{"gash", "USA", "Eau Claire, WI", "experimental"},
+		{"Two Tracks", "UK", "Leeds, England", "indie"},
+		{"Flaky", "USA", "Austin, TX", "rock"},
+		{"Settled", "USA", "Austin, TX", "rock"},
+	} {
+		if _, err := pool.Exec(ctx, `INSERT INTO artists (year, name, country, hometown, genre) VALUES (2027, $1, $2, $3, $4)`, a[0], a[1], a[2], a[3]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pool.Exec(ctx, `INSERT INTO artist_ids (artist_id, source, external_id, match, how)
+		SELECT id, s, 'x-' || s, 'match', 'person' FROM artists, unnest(array['musicbrainz', 'deezer']) s WHERE name = 'Settled'`)
+
+	mb, dz := fakes(t)
+	cfg := Defaults("test", "", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	cfg.MusicBrainz, cfg.Deezer, cfg.MBInterval = mb.URL, dz.URL, 0
+	cfg.Backoff = []time.Duration{time.Millisecond}
+	sum, err := Run(ctx, pool, 2027, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Artists != 5 || sum.Errors != 1 || sum.Kept != 2 || sum.Snapshots != 2 {
+		t.Fatalf("summary: %+v", sum)
+	}
+	got := map[string]string{}
+	rows, _ := pool.Query(ctx, `SELECT a.name || '/' || i.source, i.match || ' ' || coalesce(i.how, '') || ' ' || coalesce(i.external_id, '')
+		FROM artist_ids i JOIN artists a ON a.id = i.artist_id`)
+	for rows.Next() {
+		var k, v string
+		rows.Scan(&k, &v)
+		got[k] = v
+	}
+	for k, want := range map[string]string{
+		"Black Nylon./musicbrainz": "match country+city mb-bn",  // Dublin in the disambiguation
+		"Black Nylon./deezer":      "match mb-link 777",         // from MusicBrainz's link
+		"gash/musicbrainz":         "uncertain country mb-gash", // country alone isn't enough
+		"gash/deezer":              "shared_name name ",         // two Deezer artists of the name
+		"Two Tracks/musicbrainz":   "match country+city mb-tt",  // Leeds as the area, GB for UK
+		"Two Tracks/deezer":        "match tracks 55",           // a top track among the recordings
+		"Settled/musicbrainz":      "match person x-musicbrainz",
+		"Settled/deezer":           "match person x-deezer",
+	} {
+		if got[k] != want {
+			t.Errorf("%s = %q, want %q", k, got[k], want)
+		}
+	}
+	if _, ok := got["Flaky/musicbrainz"]; ok {
+		t.Error("an outage was written as an answer")
+	}
+	var fans, tags int
+	pool.QueryRow(ctx, `SELECT coalesce(sum(fans), 0) FROM artist_stats WHERE source = 'deezer'`).Scan(&fans)
+	pool.QueryRow(ctx, `SELECT count(*) FROM artist_tags WHERE source = 'musicbrainz'`).Scan(&tags)
+	if fans != 52 || tags != 2 {
+		t.Errorf("fans %d (want 40+12), musicbrainz tags %d (want 2)", fans, tags)
+	}
+	var logged int
+	pool.QueryRow(ctx, `SELECT count(*) FROM refresh_log WHERE category = 'artist-sources'`).Scan(&logged)
+	if logged != 1 {
+		t.Errorf("refresh_log rows: %d", logged)
+	}
+}

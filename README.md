@@ -15,6 +15,20 @@ Read: `schema`, `search` (full text + fuzzy names), `list`, `list_parties` (day 
 with overlaps), `query` (one read-only SELECT, 5 s, 500 rows, under a SELECT-only role).
 Write (group `sxsw-write`): `upsert_artist`, `upsert_speaker`, `upsert_party`,
 `upsert_film`, `upsert_venue`, `upsert_ai_resource`, `log_refresh`. No deletes.
+
+Artist insights (design: docver set `sxsw-artist-insights`):
+- `lastfm_todo` (read): the Last.fm routine's work list. Last.fm needs a paid key for its
+  API, so a Claude routine looks artists up with the Last.fm connector and writes them
+  with `record_lastfm` (write): identity and how sure, a dated listening snapshot, tags,
+  similar artists. Figures, tags and edges are stored only for a `match`.
+- `start_enrichment` (write) and `enrichment_status` (read): MusicBrainz and Deezer
+  (identity, MusicBrainz tags, Deezer fan snapshots), run in the background by the
+  server, also every `ENRICH_EVERY` (default a week). No keys needed.
+- `artist_sources` (read): one artist's identities, snapshots, tags, similar artists and
+  links to other showcase acts (view `showcase_links`).
+- `identity_review` (read) and `set_artist_id` (write): uncertain and shared names to
+  settle; a person's answer (`how = person`) is kept by later runs.
+
 The `prompts` table is served as MCP prompts.
 
 Venues have `lat`/`lng` (set both or neither). A party links to the venue of the same

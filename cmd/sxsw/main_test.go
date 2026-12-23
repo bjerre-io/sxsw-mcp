@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bjerre-io/sxsw-mcp/internal/enrich"
 	"github.com/bjerre-io/sxsw-mcp/internal/fixtures"
 	"github.com/bjerre-io/sxsw-mcp/internal/pgtest"
 	"github.com/bjerre-io/sxsw-mcp/internal/store"
@@ -63,9 +64,18 @@ func setup(t *testing.T) (*httptest.Server, *pgxpool.Pool) {
 	t.Cleanup(pool.Close)
 	seed(t, pool)
 	keys := func(tok *jwt.Token) (any, error) { return &key.PublicKey, nil }
-	mux, err := newMux(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)), pool, config{
+	// MusicBrainz and Deezer stand-ins that know nobody: enrichment finds nothing.
+	nobody := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"artists": [], "data": [], "relations": [], "recordings": []}`)
+	}))
+	t.Cleanup(nobody.Close)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	ecfg := enrich.Defaults("test", "", log)
+	ecfg.MusicBrainz, ecfg.Deezer, ecfg.MBInterval = nobody.URL, nobody.URL, 0
+	mux, err := newMux(ctx, log, pool, config{
 		public: public, issuer: issuer, readGroups: []string{"sxsw"}, writeGroups: []string{"sxsw-write"},
 		apiPrefix: "/sxsw/api", apiAudience: "sxsw-web",
+		enrich: &enrich.Background{Pool: pool, Cfg: ecfg},
 	}, keys)
 	if err != nil {
 		t.Fatal(err)
@@ -202,7 +212,7 @@ func TestTools(t *testing.T) {
 	for _, x := range lt.Tools {
 		names = append(names, x.Name)
 	}
-	if strings.Join(names, ",") != "list,list_parties,log_refresh,query,schema,search,upsert_ai_resource,upsert_artist,upsert_film,upsert_party,upsert_speaker,upsert_venue" {
+	if strings.Join(names, ",") != "artist_sources,enrichment_status,identity_review,lastfm_todo,list,list_parties,log_refresh,query,record_lastfm,schema,search,set_artist_id,start_enrichment,upsert_ai_resource,upsert_artist,upsert_film,upsert_party,upsert_speaker,upsert_venue" {
 		t.Fatalf("tools: %v", names)
 	}
 
@@ -365,6 +375,139 @@ func TestWrite(t *testing.T) {
 	pool.QueryRow(ctx, `SELECT updated_at > now() - interval '1 minute' FROM parties WHERE source_key = 'comet-day'`).Scan(&touched)
 	if !touched {
 		t.Fatal("updated_at not set on update")
+	}
+}
+
+func TestSources(t *testing.T) {
+	srv, pool := setup(t)
+	ctx := context.Background()
+	w, err := connect(t, srv, token(t, jwt.MapClaims{"groups": []string{"sxsw", "sxsw-write"}}, key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	ok := func(name string, args map[string]any) map[string]any {
+		t.Helper()
+		out, isErr := call(t, w, name, args)
+		if isErr {
+			t.Fatalf("%s: %v", name, out["error"])
+		}
+		return out
+	}
+	for _, n := range []string{"Band A", "Band B", "Band C"} {
+		ok("upsert_artist", map[string]any{"year": 2027, "name": n})
+	}
+	// a match stores figures, tags (by rank) and edges; Band B is a showcase act, so a link
+	out := ok("record_lastfm", map[string]any{"year": 2027, "name": "Band A", "match": "match", "page": "Band A",
+		"listeners": 1200, "plays": 34000, "tags": []map[string]any{{"tag": "Post-Punk"}, {"tag": "leeds"}, {"tag": "post-punk"}},
+		"similar": []map[string]any{{"name": "band b", "match": 0.8}, {"name": "Someone Else", "match": 1}}})
+	if out["tags"].(float64) != 2 || out["similar"].(float64) != 2 {
+		t.Fatalf("record: %v", out)
+	}
+	var w0, w1 float64
+	pool.QueryRow(ctx, `SELECT max(weight) FILTER (WHERE tag = 'post-punk'), max(weight) FILTER (WHERE tag = 'leeds') FROM artist_tags`).Scan(&w0, &w1)
+	if w0 != 1 || w1 < 0.89 || w1 > 0.91 {
+		t.Fatalf("tag weights %v %v", w0, w1)
+	}
+	var links int
+	pool.QueryRow(ctx, `SELECT count(*) FROM showcase_links WHERE artist = 'Band A' AND other = 'Band B'`).Scan(&links)
+	if links != 1 {
+		t.Fatalf("showcase_links: %d", links)
+	}
+	var listeners int
+	pool.QueryRow(ctx, `SELECT lastfm_listeners FROM artists WHERE name = 'Band A'`).Scan(&listeners)
+	if listeners != 1200 {
+		t.Fatalf("summary: %d", listeners)
+	}
+	// a shared page keeps the identity but no figures, tags or edges
+	ok("record_lastfm", map[string]any{"year": 2027, "name": "Band C", "match": "shared_name", "page": "Band C",
+		"listeners": 99999, "tags": []map[string]any{{"tag": "metal"}}, "note": "three acts"})
+	var stats, tags int
+	pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM artist_stats s JOIN artists a ON a.id = s.artist_id WHERE a.name = 'Band C'),
+		(SELECT count(*) FROM artist_tags s JOIN artists a ON a.id = s.artist_id WHERE a.name = 'Band C')`).Scan(&stats, &tags)
+	if stats != 0 || tags != 0 {
+		t.Fatalf("shared page stored figures: %d stats, %d tags", stats, tags)
+	}
+	// a person's identity survives the routine
+	ok("set_artist_id", map[string]any{"year": 2027, "name": "Band C", "source": "lastfm", "match": "match", "external_id": "Band C (UK)"})
+	out = ok("record_lastfm", map[string]any{"year": 2027, "name": "Band C", "match": "shared_name", "page": "Band C"})
+	var page, how string
+	pool.QueryRow(ctx, `SELECT external_id, how FROM artist_ids i JOIN artists a ON a.id = i.artist_id WHERE a.name = 'Band C' AND i.source = 'lastfm'`).Scan(&page, &how)
+	if page != "Band C (UK)" || how != "person" || !strings.Contains(out["identity"].(string), "kept") {
+		t.Fatalf("person's identity overwritten: %q %q %v", page, how, out)
+	}
+	// refusals
+	for _, bad := range []map[string]any{
+		{"year": 2027, "name": "Nobody", "match": "match", "page": "x"},
+		{"year": 2027, "name": "Band A", "match": "probably", "page": "x"},
+		{"year": 2027, "name": "Band A", "match": "match"},
+		{"year": 2027, "name": "Band A", "match": "match", "page": "x", "similar": []map[string]any{{"name": "y", "match": 80}}},
+	} {
+		if out, isErr := call(t, w, "record_lastfm", bad); !isErr {
+			t.Fatalf("accepted %v: %v", bad, out)
+		}
+	}
+}
+
+// TestInsights: what a client like Claude Duet does, all over MCP: the Last.fm work list,
+// recording, one artist's sources, the review list, and a background enrichment run.
+func TestInsights(t *testing.T) {
+	srv, _ := setup(t)
+	r, err := connect(t, srv, token(t, nil, key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	w, err := connect(t, srv, token(t, jwt.MapClaims{"groups": []string{"sxsw", "sxsw-write"}}, key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	ok := func(s *mcp.ClientSession, name string, args map[string]any) map[string]any {
+		t.Helper()
+		out, isErr := call(t, s, name, args)
+		if isErr {
+			t.Fatalf("%s: %v", name, out["error"])
+		}
+		return out
+	}
+	todo := ok(r, "lastfm_todo", map[string]any{"year": 2027})
+	before := int(todo["due"].(float64))
+	if before == 0 || len(todo["artists"].([]any)) == 0 {
+		t.Fatalf("nothing to do: %v", todo)
+	}
+	ok(w, "record_lastfm", map[string]any{"year": 2027, "name": "The Velvet Comets", "match": "uncertain", "page": "Velvet Comets", "note": "two acts"})
+	if after := int(ok(r, "lastfm_todo", map[string]any{"year": 2027})["due"].(float64)); after != before-1 {
+		t.Fatalf("due %d -> %d", before, after)
+	}
+	src := ok(r, "artist_sources", map[string]any{"year": 2027, "name": "The Velvet Comets"})
+	if ids := src["identities"].([]any); len(ids) != 1 {
+		t.Fatalf("identities: %v", src)
+	}
+	review := ok(r, "identity_review", map[string]any{"year": 2027})
+	if len(review["to_settle"].([]any)) != 1 {
+		t.Fatalf("review: %v", review)
+	}
+	// starting a run needs the write group; a reader can watch it
+	if out, isErr := call(t, r, "start_enrichment", map[string]any{"year": 2027}); !isErr {
+		t.Fatalf("a reader started a run: %v", out)
+	}
+	if out := ok(w, "start_enrichment", map[string]any{"year": 2027}); out["started"] != true {
+		t.Fatalf("start: %v", out)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		st := ok(r, "enrichment_status", map[string]any{})
+		if s := st["status"].(map[string]any); s["running"] == false && s["last"] != nil {
+			if st["last_logged"] == nil {
+				t.Fatalf("not logged: %v", st)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("run didn't finish")
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }
 

@@ -318,4 +318,6 @@ func (t *Tools) RegisterWrite(s *mcp.Server) {
 	f := false
 	mcp.AddTool(s, &mcp.Tool{Name: "log_refresh", Annotations: &mcp.ToolAnnotations{DestructiveHint: &f, Title: "Log a refresh run"},
 		Description: "Record a refresh routine run: category, rows added and changed, notes. Needs the sxsw-write group."}, t.LogRefresh)
+	t.registerSources(s)
+	t.registerInsights(s)
 }

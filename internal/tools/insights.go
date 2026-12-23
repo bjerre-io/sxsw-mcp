@@ -1,0 +1,208 @@
+package tools
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// Tools for running the artist-insights work from an MCP client (Claude, Claude Duet):
+// what the Last.fm routine should look up next, one artist's sources at a glance, the
+// identities a person should settle, and starting the MusicBrainz/Deezer run.
+
+type LastfmTodoArgs struct {
+	Year          int  `json:"year"`
+	OlderThanDays *int `json:"older_than_days,omitempty" jsonschema:"also artists checked longer ago than this (default 6)"`
+	Limit         *int `json:"limit,omitempty" jsonschema:"at most this many (default 25, max 200)"`
+}
+
+type ArtistSourcesArgs struct {
+	Year int    `json:"year"`
+	Name string `json:"name" jsonschema:"the artist's name in the tracker"`
+}
+
+type YearArgs struct {
+	Year int `json:"year"`
+}
+
+type StartEnrichmentArgs struct {
+	Year *int `json:"year,omitempty" jsonschema:"festival year (default: the latest)"`
+}
+
+func rowsJSON(ctx context.Context, tx pgx.Tx, sql string, args ...any) ([]map[string]any, error) {
+	rows, err := tx.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToMap)
+}
+
+func (t *Tools) LastfmTodo(ctx context.Context, req *mcp.CallToolRequest, a LastfmTodoArgs) (*mcp.CallToolResult, any, error) {
+	days, limit := 6, 25
+	if a.OlderThanDays != nil {
+		days = *a.OlderThanDays
+	}
+	if a.Limit != nil {
+		limit = min(max(*a.Limit, 1), 200)
+	}
+	var out map[string]any
+	err := t.readTx(ctx, func(tx pgx.Tx) error {
+		rows, err := rowsJSON(ctx, tx, `
+			SELECT a.name, a.country, a.hometown, a.genre,
+			       coalesce(i.external_id, a.lastfm_name) AS page, coalesce(i.match, a.lastfm_match) AS match,
+			       a.lastfm_checked::text AS checked, coalesce(i.how = 'person', false) AS settled_by_person,
+			       mb.external_id AS mbid
+			FROM artists a
+			LEFT JOIN artist_ids i ON i.artist_id = a.id AND i.source = 'lastfm'
+			LEFT JOIN artist_ids mb ON mb.artist_id = a.id AND mb.source = 'musicbrainz' AND mb.match = 'match'
+			WHERE a.year = $1
+			  AND (a.lastfm_checked IS NULL OR a.lastfm_checked < current_date - $2::int
+			       OR NOT EXISTS (SELECT 1 FROM artist_stats s WHERE s.artist_id = a.id AND s.source = 'lastfm')
+			          AND coalesce(i.match, a.lastfm_match) = 'match'
+			          AND a.lastfm_checked < current_date)
+			ORDER BY a.lastfm_checked NULLS FIRST, a.name
+			LIMIT $3`, a.Year, days, limit)
+		if err != nil {
+			return err
+		}
+		var left int
+		tx.QueryRow(ctx, `SELECT count(*) FROM artists WHERE year = $1 AND (lastfm_checked IS NULL OR lastfm_checked < current_date - $2::int)`, a.Year, days).Scan(&left)
+		out = map[string]any{
+			"artists": rows,
+			"due":     left,
+			"how": "For each artist: look the page up with the Last.fm connector (get_artist_info by page if given, else by name; " +
+				"get_similar_artists), check its tags and bio against country, hometown and genre, then call record_lastfm with " +
+				"match (match, shared_name, uncertain, not_found), page, listeners, plays, tags in order, similar with match 0-1. " +
+				"settled_by_person: use that page, the match is already decided. Finish with log_refresh (category lastfm).",
+		}
+		return nil
+	})
+	if err != nil {
+		return toolError(err)
+	}
+	return result(out)
+}
+
+func (t *Tools) ArtistSources(ctx context.Context, req *mcp.CallToolRequest, a ArtistSourcesArgs) (*mcp.CallToolResult, any, error) {
+	out := map[string]any{"name": a.Name, "year": a.Year}
+	err := t.readTx(ctx, func(tx pgx.Tx) error {
+		var id int64
+		if err := tx.QueryRow(ctx, `SELECT id FROM artists WHERE year = $1 AND name = $2`, a.Year, a.Name).Scan(&id); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errors.New("no such artist; search finds names")
+			}
+			return err
+		}
+		steps := []struct{ key, sql string }{
+			{"artist", `SELECT country, hometown, genre, lastfm_name, lastfm_listeners, lastfm_plays,
+				round(lastfm_plays::numeric / nullif(lastfm_listeners, 0), 1) AS plays_per_listener, lastfm_match, lastfm_checked::text
+				FROM artists WHERE id = $1`},
+			{"identities", `SELECT source, match, external_id, external_name, how, note, checked::text FROM artist_ids WHERE artist_id = $1 ORDER BY source`},
+			{"snapshots", `SELECT source, taken::text, listeners, plays, fans FROM artist_stats WHERE artist_id = $1 ORDER BY source, taken DESC LIMIT 20`},
+			{"tags", `SELECT source, tag, round(weight::numeric, 2) AS weight FROM artist_tags WHERE artist_id = $1 ORDER BY source, weight DESC`},
+			{"similar", `SELECT source, other_name, round(weight::numeric, 2) AS weight FROM artist_similar WHERE artist_id = $1 ORDER BY source, weight DESC LIMIT 30`},
+			{"showcase_links", `SELECT other, source, round(weight::numeric, 2) AS weight FROM showcase_links WHERE year = $1 AND artist = $2
+				UNION SELECT artist, source, round(weight::numeric, 2) FROM showcase_links WHERE year = $1 AND other = $2 ORDER BY 3 DESC`},
+		}
+		for _, s := range steps {
+			args := []any{id}
+			if s.key == "showcase_links" {
+				args = []any{a.Year, a.Name}
+			}
+			rows, err := rowsJSON(ctx, tx, s.sql, args...)
+			if err != nil {
+				return err
+			}
+			if s.key == "artist" && len(rows) == 1 {
+				out[s.key] = rows[0]
+			} else {
+				out[s.key] = rows
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return toolError(err)
+	}
+	return result(out)
+}
+
+func (t *Tools) IdentityReview(ctx context.Context, req *mcp.CallToolRequest, a YearArgs) (*mcp.CallToolResult, any, error) {
+	var out map[string]any
+	err := t.readTx(ctx, func(tx pgx.Tx) error {
+		rows, err := rowsJSON(ctx, tx, `
+			SELECT a.name, a.country, a.hometown, a.genre, i.source, i.match, i.external_id, i.external_name, i.note
+			FROM artist_ids i JOIN artists a ON a.id = i.artist_id
+			WHERE a.year = $1 AND i.match IN ('uncertain', 'shared_name') AND i.how IS DISTINCT FROM 'person'
+			ORDER BY a.name, i.source`, a.Year)
+		if err != nil {
+			return err
+		}
+		out = map[string]any{"to_settle": rows,
+			"how": "Settle one with set_artist_id (source, match, external_id). A person's answer is kept by later runs."}
+		return nil
+	})
+	if err != nil {
+		return toolError(err)
+	}
+	return result(out)
+}
+
+func (t *Tools) StartEnrichment(ctx context.Context, req *mcp.CallToolRequest, a StartEnrichmentArgs) (*mcp.CallToolResult, any, error) {
+	if !canWrite(req) {
+		return toolError(errReadOnly)
+	}
+	if t.Enrich == nil {
+		return toolError(errors.New("enrichment is not configured on this server"))
+	}
+	year := 0
+	if a.Year != nil {
+		year = *a.Year
+	} else if err := t.DB.QueryRow(ctx, `SELECT coalesce(max(year), 0) FROM artists`).Scan(&year); err != nil {
+		return toolError(err)
+	}
+	var n int
+	t.DB.QueryRow(ctx, `SELECT count(*) FROM artists WHERE year = $1`, year).Scan(&n)
+	if n == 0 {
+		return toolError(errors.New("no artists that year"))
+	}
+	started := t.Enrich.Start(t.Ctx, year)
+	return result(map[string]any{
+		"started": started, "year": year, "artists": n,
+		"note": "Runs in the background, about 3-4 s per artist (MusicBrainz allows one request a second). " +
+			"enrichment_status shows progress and the result; identity_review lists what's left to settle.",
+		"status": t.Enrich.Status(),
+	})
+}
+
+func (t *Tools) EnrichmentStatus(ctx context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+	if t.Enrich == nil {
+		return toolError(errors.New("enrichment is not configured on this server"))
+	}
+	out := map[string]any{"status": t.Enrich.Status()}
+	var at time.Time
+	var notes string
+	if err := t.DB.QueryRow(ctx, `SELECT run_at, notes FROM refresh_log WHERE category = 'artist-sources' ORDER BY run_at DESC LIMIT 1`).Scan(&at, &notes); err == nil {
+		out["last_logged"] = map[string]any{"run_at": at, "notes": notes}
+	}
+	return result(out)
+}
+
+func (t *Tools) registerInsights(s *mcp.Server) {
+	ro := &mcp.ToolAnnotations{ReadOnlyHint: true}
+	f := false
+	mcp.AddTool(s, &mcp.Tool{Name: "lastfm_todo", Annotations: ro,
+		Description: "The Last.fm routine's work list: a year's artists never looked up on Last.fm or looked up longer ago than older_than_days, with what to check the page against, and how to record each one."}, t.LastfmTodo)
+	mcp.AddTool(s, &mcp.Tool{Name: "artist_sources", Annotations: ro,
+		Description: "One artist's outside sources: identities in MusicBrainz, Last.fm and Deezer with how sure each is, listening snapshots, tags, similar artists, and links to other showcase acts."}, t.ArtistSources)
+	mcp.AddTool(s, &mcp.Tool{Name: "identity_review", Annotations: ro,
+		Description: "Identities a person should settle: a year's uncertain and shared_name matches per source, with notes. Settle them with set_artist_id."}, t.IdentityReview)
+	mcp.AddTool(s, &mcp.Tool{Name: "enrichment_status", Annotations: ro,
+		Description: "Whether a MusicBrainz/Deezer enrichment run is going, and the last run's result."}, t.EnrichmentStatus)
+	mcp.AddTool(s, &mcp.Tool{Name: "start_enrichment",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: &f, IdempotentHint: true, Title: "Start a MusicBrainz/Deezer run"},
+		Description: "Start a MusicBrainz/Deezer enrichment run for a year in the background (identities, MusicBrainz tags, Deezer fan snapshots). One at a time; it also runs weekly by itself. Needs the sxsw-write group."}, t.StartEnrichment)
+}

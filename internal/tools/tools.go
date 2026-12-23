@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/bjerre-io/sxsw-mcp/internal/enrich"
 	"log/slog"
 	"slices"
 	"strings"
@@ -33,6 +34,10 @@ var searchable = []string{"artists", "speakers", "parties", "films"}
 type Tools struct {
 	DB  *pgxpool.Pool
 	Log *slog.Logger
+	// Enrich runs MusicBrainz/Deezer enrichment in the background (nil: off), and Ctx
+	// is the server's lifetime for those runs.
+	Enrich *enrich.Background
+	Ctx    context.Context
 }
 
 // readTx runs f in a READ ONLY transaction with the statement timeout.
