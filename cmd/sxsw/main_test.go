@@ -340,6 +340,19 @@ func TestWrite(t *testing.T) {
 	if out, isErr := call(t, w, "upsert_artist", map[string]any{"year": 2027, "name": "Vague", "announced": "spring"}); !isErr {
 		t.Fatalf("bad date stored: %v", out)
 	}
+	// Last.fm fields: stored, and the match value is one of the four
+	if r := res(call(t, w, "upsert_artist", map[string]any{"year": 2027, "name": "New Band", "lastfm_name": "New Band", "lastfm_listeners": 1234, "lastfm_plays": 5678901234, "lastfm_match": "match", "lastfm_checked": "2026-12-22"})); r != "changed" {
+		t.Fatalf("lastfm: %s", r)
+	}
+	var listeners int
+	var plays int64
+	pool.QueryRow(ctx, `SELECT lastfm_listeners, lastfm_plays FROM artists WHERE name = 'New Band'`).Scan(&listeners, &plays)
+	if listeners != 1234 || plays != 5678901234 {
+		t.Fatalf("lastfm row: %d %d", listeners, plays)
+	}
+	if out, isErr := call(t, w, "upsert_artist", map[string]any{"year": 2027, "name": "New Band", "lastfm_match": "probably"}); !isErr {
+		t.Fatalf("bad lastfm_match stored: %v", out)
+	}
 	if out, isErr := call(t, w, "upsert_party", map[string]any{"year": 2027, "source_key": "new-one"}); !isErr {
 		t.Fatalf("party without name and source stored: %v", out)
 	}

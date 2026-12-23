@@ -39,6 +39,11 @@ type ArtistArgs struct {
 	Source              *string `json:"source,omitempty" db:"source"`
 	Source2             *string `json:"source_2,omitempty" db:"source_2"`
 	Notes               *string `json:"notes,omitempty" db:"notes"`
+	LastfmName          *string `json:"lastfm_name,omitempty" db:"lastfm_name" jsonschema:"the Last.fm artist page checked, as Last.fm spells it"`
+	LastfmListeners     *int    `json:"lastfm_listeners,omitempty" db:"lastfm_listeners"`
+	LastfmPlays         *int64  `json:"lastfm_plays,omitempty" db:"lastfm_plays"`
+	LastfmMatch         *string `json:"lastfm_match,omitempty" db:"lastfm_match" jsonschema:"match, shared_name (page mixes several acts), uncertain or not_found"`
+	LastfmChecked       *string `json:"lastfm_checked,omitempty" db:"lastfm_checked" jsonschema:"YYYY-MM-DD"`
 }
 
 type SpeakerArgs struct {

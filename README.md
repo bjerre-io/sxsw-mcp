@@ -22,6 +22,10 @@ year whose name matches its `venue` text, ignoring case and spacing (`parties.ve
 kept up to date by triggers). Names with no match are in the `unmatched_party_venues`
 view.
 
+Artists have Last.fm fields: `lastfm_name` (the page checked), `lastfm_listeners`,
+`lastfm_plays`, `lastfm_checked`, and `lastfm_match`: `match`, `shared_name` (the page
+mixes several acts, so the counts aren't theirs alone), `uncertain` or `not_found`.
+
 ## JSON API
 For the web app (sxsw-web). It's off unless `API_PREFIX` is set (the fleet uses
 `/sxsw/api`), and read-only:
