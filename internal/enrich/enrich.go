@@ -300,22 +300,31 @@ func (r *runner) musicbrainz(ctx context.Context, a artist) (identity, *mbArtist
 			return identity{}, nil, err
 		}
 	}
-	var same, sure []mbArtist
+	var same, sure, unplaced []mbArtist
 	var hows []string
 	for _, c := range found {
 		named := norm(c.Name) == norm(a.name)
 		for _, al := range c.Aliases {
 			named = named || norm(al.Name) == norm(a.name)
 		}
-		if !named || !countryOK(a.country, c.Country) {
-			continue
-		}
-		same = append(same, c)
 		switch {
-		case cityAgrees(c, a.hometown):
-			sure, hows = append(sure, c), append(hows, "country+city")
-		case tagAgrees(c, a.genre):
-			sure, hows = append(sure, c), append(hows, "country+tag")
+		case !named:
+		case countryOK(a.country, c.Country):
+			same = append(same, c)
+			switch {
+			case cityAgrees(c, a.hometown):
+				sure, hows = append(sure, c), append(hows, "country+city")
+			case tagAgrees(c, a.genre):
+				sure, hows = append(sure, c), append(hows, "country+tag")
+			}
+		case c.Country == "":
+			// An entry filed under a city ("Oklahoma City") has no country in search
+			// results: the city is the place check (sx-ucn).
+			if cityAgrees(c, a.hometown) {
+				sure, hows = append(sure, c), append(hows, "city")
+			} else {
+				unplaced = append(unplaced, c)
+			}
 		}
 	}
 	switch {
@@ -325,6 +334,9 @@ func (r *runner) musicbrainz(ctx context.Context, a artist) (identity, *mbArtist
 		return identity{"uncertain", "", "", "", fmt.Sprintf("%d entries in %s agree", len(sure), a.country)}, nil, nil
 	case len(same) > 0:
 		return identity{"uncertain", same[0].ID, same[0].Name, "country", fmt.Sprintf("%d same-name in %s, nothing else agrees: %s", len(same), a.country, same[0].Disambiguation)}, nil, nil
+	case len(unplaced) > 0:
+		u := unplaced[0]
+		return identity{"uncertain", u.ID, u.Name, "name", fmt.Sprintf("%d same-name with no country, area %q, not %s: %s", len(unplaced), name(u.Area), a.hometown, u.Disambiguation)}, nil, nil
 	}
 	return identity{match: "not_found"}, nil, nil
 }

@@ -39,6 +39,10 @@ func fakes(t *testing.T) (*httptest.Server, *httptest.Server) {
 					"tags": []any{map[string]any{"name": "rock", "count": 2}, map[string]any{"name": "alt-rock", "count": 1}}},
 				map[string]any{"id": "mb-bn2", "name": "Black Nylon", "country": "US"},
 			}})
+		case r.URL.Path == "/artist" && strings.Contains(q, "Chelsea Days"):
+			js(w, map[string]any{"count": 1, "artists": []any{map[string]any{"id": "mb-cd", "name": "Chelsea Days", "area": map[string]any{"name": "Oklahoma City"}}}})
+		case r.URL.Path == "/artist" && strings.Contains(q, "Elsewhere"):
+			js(w, map[string]any{"count": 1, "artists": []any{map[string]any{"id": "mb-el", "name": "Elsewhere", "area": map[string]any{"name": "Leipzig"}}}})
 		case r.URL.Path == "/artist" && strings.Contains(q, "gash"):
 			js(w, map[string]any{"count": 1, "artists": []any{map[string]any{"id": "mb-gash", "name": "Gash", "country": "US", "disambiguation": "Oregon Death Metal"}}})
 		case r.URL.Path == "/artist" && strings.Contains(q, "Two Tracks"):
@@ -93,6 +97,8 @@ func TestRun(t *testing.T) {
 		{"Flaky", "USA", "Austin, TX", "rock"},
 		{"Shed", "USA", "Austin, TX", "rock"},
 		{"Nobody", "USA", "Austin, TX", "rock"},
+		{"Chelsea Days", "USA", "Oklahoma City, OK", "psychedelic indie"},
+		{"Elsewhere", "USA", "Austin, TX", "rock"},
 		{"Settled", "USA", "Austin, TX", "rock"},
 	} {
 		if _, err := pool.Exec(ctx, `INSERT INTO artists (year, name, country, hometown, genre) VALUES (2027, $1, $2, $3, $4)`, a[0], a[1], a[2], a[3]); err != nil {
@@ -110,7 +116,7 @@ func TestRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sum.Artists != 7 || sum.Errors != 2 || sum.Kept != 2 || sum.Snapshots != 2 || sum.TopTracks != 2 {
+	if sum.Artists != 9 || sum.Errors != 2 || sum.Kept != 2 || sum.Snapshots != 2 || sum.TopTracks != 2 {
 		t.Fatalf("summary: %+v", sum)
 	}
 	got := map[string]string{}
@@ -130,7 +136,9 @@ func TestRun(t *testing.T) {
 		"Two Tracks/deezer":        "match tracks 55",           // a top track among the recordings
 		"Settled/musicbrainz":      "match person x-musicbrainz",
 		"Settled/deezer":           "match person x-deezer",
-		"Nobody/musicbrainz":       "not_found  ", // asked twice, empty both times
+		"Nobody/musicbrainz":       "not_found  ",          // asked twice, empty both times
+		"Chelsea Days/musicbrainz": "match city mb-cd",     // no country in MusicBrainz, the city agrees
+		"Elsewhere/musicbrainz":    "uncertain name mb-el", // no country, another city
 	} {
 		if got[k] != want {
 			t.Errorf("%s = %q, want %q", k, got[k], want)
