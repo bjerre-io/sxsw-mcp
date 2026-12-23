@@ -1,0 +1,234 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"sort"
+	"strconv"
+
+	"github.com/bjerre-io/sxsw-mcp/internal/genre"
+	"github.com/bjerre-io/sxsw-mcp/internal/sound"
+	"github.com/jackc/pgx/v5"
+)
+
+// writeJSON writes a body built in Go, with the same caching as serve.
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "private, max-age=60")
+	w.Header().Set("Vary", "Authorization")
+	json.NewEncoder(w).Encode(v)
+}
+
+// artistCardSQL: the facts, listening per source (latest snapshot each, never mixed),
+// top tags per source, listener-similar acts in the same year's lineup, the videos and
+// a thumbnail, for artist $1. No notes, source or source_key.
+const artistCardSQL = `
+	SELECT jsonb_build_object(
+	  'id', a.id, 'name', a.name, 'year', a.year, 'country', a.country, 'hometown', a.hometown,
+	  'genre', a.genre, 'austin_local', a.austin_local,
+	  'showcase', jsonb_build_object('date', a.showcase_date, 'venue', a.showcase_venue),
+	  'latest_release', CASE WHEN a.latest_release IS NOT NULL
+	    THEN jsonb_build_object('title', a.latest_release, 'date', a.latest_release_date) END,
+	  'upcoming_release', CASE WHEN a.upcoming_release IS NOT NULL
+	    THEN jsonb_build_object('title', a.upcoming_release, 'date', a.upcoming_release_date) END,
+	  'listening', jsonb_build_object(
+	    'lastfm', (SELECT jsonb_build_object('listeners', listeners, 'plays', plays, 'taken', taken)
+	               FROM artist_stats WHERE artist_id = a.id AND source = 'lastfm' ORDER BY taken DESC LIMIT 1),
+	    'deezer', (SELECT jsonb_build_object('fans', fans, 'taken', taken)
+	               FROM artist_stats WHERE artist_id = a.id AND source = 'deezer' ORDER BY taken DESC LIMIT 1)),
+	  'tags', (SELECT coalesce(jsonb_object_agg(source, tags), '{}') FROM (
+	    SELECT source, jsonb_agg(jsonb_build_object('tag', tag, 'weight', round(weight::numeric, 2)) ORDER BY weight DESC, tag) AS tags
+	    FROM (SELECT *, row_number() OVER (PARTITION BY source ORDER BY weight DESC, tag) AS n FROM artist_tags WHERE artist_id = a.id) t
+	    WHERE n <= 10 GROUP BY source) s),
+	  'similar_in_lineup', (SELECT coalesce(jsonb_agg(jsonb_build_object('artist_id', id, 'name', name, 'sources', sources,
+	      'weight', round(weight::numeric, 2)) ORDER BY weight DESC, name), '[]') FROM (
+	    SELECT b.id, b.name, jsonb_agg(DISTINCT s.source ORDER BY s.source) AS sources, max(s.weight) AS weight
+	    FROM artist_similar s
+	    JOIN artists b ON b.year = a.year AND b.id <> a.id
+	     AND (s.artist_id = a.id AND lower(b.name) = lower(s.other_name)
+	          OR s.artist_id = b.id AND lower(s.other_name) = lower(a.name))
+	    WHERE s.source IN ('lastfm', 'deezer', 'review')
+	    GROUP BY b.id, b.name) l),
+	  'videos', (` + videosSQL + `),
+	  'thumbnail', (SELECT 'https://i.ytimg.com/vi/' || video_id || '/mqdefault.jpg' FROM artist_videos
+	    WHERE artist_id = a.id AND NOT hidden ORDER BY array_position(array['sxsw','popular','live'], kind), rank LIMIT 1))
+	FROM artists a WHERE a.id = $1`
+
+// GET /v1/artists/{id}: the full card for sxsw-web. Besides artistCardSQL: style
+// (the Discogs genre/style block), sound (features and sound line, no tracks) and
+// sound_neighbours. 404 for an unknown artist.
+func (a *API) artist(w http.ResponseWriter, r *http.Request) {
+	n, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || n <= 0 {
+		writeErr(w, http.StatusBadRequest, "bad_request", "id: want a positive integer")
+		return
+	}
+	ctx := r.Context()
+	var card map[string]any
+	err = a.readTx(ctx, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, artistCardSQL, n).Scan(&card); err != nil {
+			return err
+		}
+		style, err := genre.Artist(ctx, tx, n)
+		if err != nil {
+			return err
+		}
+		card["style"] = style
+		f, err := sound.ReadFeatures(ctx, tx, n)
+		if err != nil {
+			return err
+		}
+		card["sound"] = f
+		nb, err := sound.ReadNeighbours(ctx, tx, n, sound.Neighbours)
+		if err != nil {
+			return err
+		}
+		card["sound_neighbours"] = nb
+		return nil
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeErr(w, http.StatusNotFound, "not_found", "no such artist")
+		return
+	}
+	if err != nil {
+		a.Log.Error("api query", "path", r.URL.Path, "err", err)
+		writeErr(w, http.StatusInternalServerError, "server_error", "query failed")
+		return
+	}
+	writeJSON(w, card)
+}
+
+type facetStyle struct {
+	Style    string `json:"style"`
+	Count    int    `json:"count"`
+	Disputed int    `json:"disputed"`
+}
+
+type facetGenre struct {
+	Genre    string        `json:"genre"`
+	Count    int           `json:"count"`
+	Disputed int           `json:"disputed"`
+	NoStyle  int           `json:"no_style"`
+	Styles   []*facetStyle `json:"styles"`
+}
+
+type facetListed struct {
+	Genre string `json:"genre"`
+	Count int    `json:"count"`
+}
+
+// GET /v1/facets?year=&mode=music: the year's music genres with counts. Artists with
+// an artist_genre row count under its Discogs genre and style (genres, two levels;
+// no_style counts those with a genre only; disputed those whose tags and sound
+// disagree). The others fall back to the SXSW genre text split into parts
+// (genre.TextParts: lower case, split on "/" and ","), under listed; one artist can
+// count under several parts. none: artists with neither. Biggest first. Only mode
+// music for now.
+func (a *API) facets(w http.ResponseWriter, r *http.Request) {
+	y, err := year(r)
+	if !params(w, err) {
+		return
+	}
+	switch r.URL.Query().Get("mode") {
+	case "", "music":
+	case "films", "speakers":
+		writeErr(w, http.StatusBadRequest, "invalid_request", "mode: not yet (films and speakers come with sxsw-web)")
+		return
+	default:
+		writeErr(w, http.StatusBadRequest, "invalid_request", "mode: want music")
+		return
+	}
+	ctx := r.Context()
+	byGenre := map[string]*facetGenre{}
+	byStyle := map[[2]string]*facetStyle{}
+	listed := map[string]int{}
+	total, none := 0, 0
+	err = a.readTx(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT g.genre, g.style, g.disputed, a.genre
+			FROM artists a LEFT JOIN artist_genre g ON g.artist_id = a.id WHERE a.year = $1`, y)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var g, s, text *string
+			var disputed *bool
+			if err := rows.Scan(&g, &s, &disputed, &text); err != nil {
+				return err
+			}
+			total++
+			if g == nil {
+				parts := []string{}
+				if text != nil {
+					parts = genre.TextParts(*text)
+				}
+				if len(parts) == 0 {
+					none++
+				}
+				for _, p := range parts {
+					listed[p]++
+				}
+				continue
+			}
+			fg := byGenre[*g]
+			if fg == nil {
+				fg = &facetGenre{Genre: *g, Styles: []*facetStyle{}}
+				byGenre[*g] = fg
+			}
+			fg.Count++
+			d := disputed != nil && *disputed
+			if d {
+				fg.Disputed++
+			}
+			if s == nil {
+				fg.NoStyle++
+				continue
+			}
+			k := [2]string{*g, *s}
+			fs := byStyle[k]
+			if fs == nil {
+				fs = &facetStyle{Style: *s}
+				byStyle[k] = fs
+				fg.Styles = append(fg.Styles, fs)
+			}
+			fs.Count++
+			if d {
+				fs.Disputed++
+			}
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		a.Log.Error("api query", "path", r.URL.Path, "err", err)
+		writeErr(w, http.StatusInternalServerError, "server_error", "query failed")
+		return
+	}
+	genres := make([]*facetGenre, 0, len(byGenre))
+	for _, g := range byGenre {
+		sort.Slice(g.Styles, func(i, j int) bool {
+			if g.Styles[i].Count != g.Styles[j].Count {
+				return g.Styles[i].Count > g.Styles[j].Count
+			}
+			return g.Styles[i].Style < g.Styles[j].Style
+		})
+		genres = append(genres, g)
+	}
+	sort.Slice(genres, func(i, j int) bool {
+		if genres[i].Count != genres[j].Count {
+			return genres[i].Count > genres[j].Count
+		}
+		return genres[i].Genre < genres[j].Genre
+	})
+	ls := make([]facetListed, 0, len(listed))
+	for p, c := range listed {
+		ls = append(ls, facetListed{p, c})
+	}
+	sort.Slice(ls, func(i, j int) bool {
+		if ls[i].Count != ls[j].Count {
+			return ls[i].Count > ls[j].Count
+		}
+		return ls[i].Genre < ls[j].Genre
+	})
+	writeJSON(w, map[string]any{"year": y, "mode": "music", "artists": total, "genres": genres, "listed": ls, "none": none})
+}

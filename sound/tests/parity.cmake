@@ -1,0 +1,33 @@
+# ctest driver: runs `sxsw-sound files` on the trial clips, then `parity` on its output.
+# Variables: SOUND (the binary), PARITY, CLIPS (directory of the trial MP3s), TRIAL
+# (the trial's clips.jsonl), MODELS, OUT (output file), COUNT (clips to take, 0 = all).
+file(GLOB clips "${CLIPS}/*.mp3")
+list(SORT clips)
+if(COUNT GREATER 0)
+  # Spread over artists: every k-th clip.
+  list(LENGTH clips n)
+  math(EXPR step "${n} / ${COUNT}")
+  if(step LESS 1)
+    set(step 1)
+  endif()
+  set(picked "")
+  set(i 0)
+  foreach(c IN LISTS clips)
+    math(EXPR r "${i} % ${step}")
+    list(LENGTH picked have)
+    if(r EQUAL 0 AND have LESS COUNT)
+      list(APPEND picked "${c}")
+    endif()
+    math(EXPR i "${i} + 1")
+  endforeach()
+  set(clips ${picked})
+endif()
+execute_process(COMMAND "${SOUND}" files --models "${MODELS}" ${clips}
+                OUTPUT_FILE "${OUT}" RESULT_VARIABLE rc)
+if(NOT rc EQUAL 0)
+  message(FATAL_ERROR "sxsw-sound files failed: ${rc}")
+endif()
+execute_process(COMMAND "${PARITY}" "${OUT}" "${TRIAL}" RESULT_VARIABLE rc)
+if(NOT rc EQUAL 0)
+  message(FATAL_ERROR "parity failed")
+endif()

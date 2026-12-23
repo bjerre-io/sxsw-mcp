@@ -35,7 +35,9 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/years", a.years)
 	mux.HandleFunc("GET /v1/venues", a.venues)
 	mux.HandleFunc("GET /v1/parties", a.parties)
+	mux.HandleFunc("GET /v1/artists/{id}", a.artist)
 	mux.HandleFunc("GET /v1/artists/{id}/videos", a.artistVideos)
+	mux.HandleFunc("GET /v1/facets", a.facets)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not_found", "no such route")
 	})
@@ -260,10 +262,14 @@ func (a *API) artistVideos(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not_found", "no such artist")
 		return
 	}
-	a.serve(w, r, `
-		SELECT jsonb_build_object('artist_id', $1::bigint, 'videos', coalesce(jsonb_agg(jsonb_build_object(
+	a.serve(w, r, `SELECT jsonb_build_object('artist_id', $1::bigint, 'videos', (`+videosSQL+`))`, n)
+}
+
+// videosSQL: an artist's ($1) visible YouTube links as a JSON array, in the order to
+// show them.
+const videosSQL = `
+		SELECT coalesce(jsonb_agg(jsonb_build_object(
 		  'video_id', video_id, 'kind', kind, 'title', title, 'channel', channel_title, 'views', views,
 		  'duration_s', duration_s, 'published', published, 'track', track, 'how', how)
-		  ORDER BY array_position(array['sxsw','popular','live'], kind), rank), '[]'))
-		FROM artist_videos WHERE artist_id = $1 AND NOT hidden`, n)
-}
+		  ORDER BY array_position(array['sxsw','popular','live'], kind), rank), '[]')
+		FROM artist_videos WHERE artist_id = $1 AND NOT hidden`

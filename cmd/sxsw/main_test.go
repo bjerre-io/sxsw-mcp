@@ -16,6 +16,7 @@ import (
 	"github.com/bjerre-io/sxsw-mcp/internal/enrich"
 	"github.com/bjerre-io/sxsw-mcp/internal/fixtures"
 	"github.com/bjerre-io/sxsw-mcp/internal/pgtest"
+	"github.com/bjerre-io/sxsw-mcp/internal/sound"
 	"github.com/bjerre-io/sxsw-mcp/internal/store"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -55,6 +56,12 @@ func token(t *testing.T, claims jwt.MapClaims, signer *rsa.PrivateKey) string {
 // setup: Postgres with the fixture data imported through SQL (same rows as the D1
 // fixture), and the server on an httptest listener.
 func setup(t *testing.T) (*httptest.Server, *pgxpool.Pool) {
+	srv, pool, _ := setupSound(t)
+	return srv, pool
+}
+
+// setupSound is setup that also returns the sound service (its wake flag, its routes).
+func setupSound(t *testing.T) (*httptest.Server, *pgxpool.Pool, *sound.Service) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	pool, err := store.Open(ctx, pgtest.Start(t))
@@ -72,17 +79,18 @@ func setup(t *testing.T) (*httptest.Server, *pgxpool.Pool) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ecfg := enrich.Defaults("test", "", log)
 	ecfg.MusicBrainz, ecfg.Deezer, ecfg.MBInterval = nobody.URL, nobody.URL, 0
+	snd := &sound.Service{DB: pool, Log: log, Ctx: ctx}
 	mux, err := newMux(ctx, log, pool, config{
 		public: public, issuer: issuer, readGroups: []string{"sxsw"}, writeGroups: []string{"sxsw-write"},
 		apiPrefix: "/sxsw/api", apiAudience: "sxsw-web",
-		enrich: &enrich.Background{Pool: pool, Cfg: ecfg},
+		enrich: &enrich.Background{Pool: pool, Cfg: ecfg}, sound: snd,
 	}, keys)
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	return srv, pool
+	return srv, pool, snd
 }
 
 func seed(t *testing.T, pool *pgxpool.Pool) {
@@ -212,13 +220,18 @@ func TestTools(t *testing.T) {
 	for _, x := range lt.Tools {
 		names = append(names, x.Name)
 	}
-	if strings.Join(names, ",") != "add_video,artist_sources,artist_videos,enrichment_status,hide_video,identity_review,lastfm_todo,list,list_parties,log_refresh,query,record_lastfm,schema,search,set_artist_id,start_enrichment,upsert_ai_resource,upsert_artist,upsert_film,upsert_party,upsert_speaker,upsert_venue" {
+	if strings.Join(names, ",") != "add_video,artist_sound,artist_sources,artist_videos,enrichment_status,hide_video,identity_review,lastfm_todo,list,list_parties,log_refresh,query,record_lastfm,schema,search,set_artist_genre,set_artist_id,sounds_like,start_enrichment,upsert_ai_resource,upsert_artist,upsert_film,upsert_party,upsert_speaker,upsert_venue" {
 		t.Fatalf("tools: %v", names)
 	}
 
 	out, _ := call(t, s, "schema", map[string]any{})
 	if !strings.Contains(mustJSON(out), "Lineup announcement wave") {
 		t.Fatalf("schema lacks column comments: %s", mustJSON(out))
+	}
+	for _, s := range []string{`"artist_sound"`, `"artist_sound_tracks"`, `"artist_genre"`, `"tag_style_map"`, "1280 floats"} {
+		if !strings.Contains(mustJSON(out), s) {
+			t.Fatalf("schema lacks %s", s)
+		}
 	}
 
 	out, _ = call(t, s, "search", map[string]any{"text": "guitars", "year": 2027})

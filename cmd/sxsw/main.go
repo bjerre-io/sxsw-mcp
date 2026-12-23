@@ -17,6 +17,10 @@
 //	YOUTUBE_EVERY   24h             (the YouTube step's schedule; it carries on where the quota stopped it)
 //	YOUTUBE_DAILY_UNITS 9000        (stop for the day at this many quota units; Google gives 10,000)
 //	YOUTUBE_SXSW_PLAYLISTS          (the festival's showcase playlists: 2027=PL…,2026=PL…)
+//	SOUND_EVERY                     (ask the sxsw-sound worker for a run this often, e.g. 168h; unset: only on request)
+//	SOUND_SOCKET                    (a Unix socket serving only /v1/sound/*, no token, e.g. /run/sxsw/sound.sock; unset: off)
+//	SOUND_SOCKET_UIDS               (comma-separated uids allowed on the socket, by SO_PEERCRED; unset: whoever the file mode lets in)
+//	SOUND_SOCKET_GROUP              (group name or gid to give the socket file, mode 0660; unset: the process's group)
 package main
 
 import (
@@ -28,6 +32,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"os/user"
 	"strconv"
 	"strings"
 	"syscall"
@@ -36,6 +41,7 @@ import (
 	"github.com/bjerre-io/sxsw-mcp/internal/api"
 	"github.com/bjerre-io/sxsw-mcp/internal/auth"
 	"github.com/bjerre-io/sxsw-mcp/internal/enrich"
+	"github.com/bjerre-io/sxsw-mcp/internal/sound"
 	"github.com/bjerre-io/sxsw-mcp/internal/store"
 	"github.com/bjerre-io/sxsw-mcp/internal/tools"
 	"github.com/golang-jwt/jwt/v5"
@@ -129,11 +135,34 @@ func run(log *slog.Logger) error {
 		go bg.Schedule(ctx, ytEvery, "youtube", enrich.YouTube)
 	}
 
+	snd := &sound.Service{DB: db, Log: log, Ctx: ctx}
+	if v := os.Getenv("SOUND_EVERY"); v != "" && v != "0" {
+		soundEvery, err := time.ParseDuration(v)
+		if err != nil {
+			return fmt.Errorf("SOUND_EVERY: %w", err)
+		}
+		if soundEvery > 0 {
+			go snd.Schedule(ctx, soundEvery)
+		}
+	}
+	if path := os.Getenv("SOUND_SOCKET"); path != "" {
+		sock, err := soundSocket(snd, path, os.Getenv("SOUND_SOCKET_UIDS"), os.Getenv("SOUND_SOCKET_GROUP"), log)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			sock.Close(sctx)
+		}()
+		log.Info("sound socket", "path", path)
+	}
+
 	mux, err := newMux(ctx, log, db, config{
 		public: public, issuer: issuer, jwksURL: env("JWKS_URL", strings.TrimSuffix(issuer, "/")+"/oidc/certs"),
 		readGroups: list(env("READ_GROUPS", "sxsw")), writeGroups: list(env("WRITE_GROUPS", "sxsw-write")),
 		apiPrefix: os.Getenv("API_PREFIX"), apiAudience: env("API_AUDIENCE", "sxsw-web"),
-		enrich: bg,
+		enrich: bg, sound: snd,
 	}, nil)
 	if err != nil {
 		return err
@@ -158,6 +187,31 @@ type config struct {
 	readGroups, writeGroups []string
 	apiPrefix, apiAudience  string
 	enrich                  *enrich.Background
+	sound                   *sound.Service
+}
+
+// soundSocket starts the sound routes on a Unix socket (SOUND_SOCKET), with the uids
+// allowed (SOUND_SOCKET_UIDS) and the file's group (SOUND_SOCKET_GROUP).
+func soundSocket(snd *sound.Service, path, uidList, group string, log *slog.Logger) (*sound.Socket, error) {
+	var uids []uint32
+	for _, u := range list(uidList) {
+		n, err := strconv.ParseUint(u, 10, 32)
+		if err != nil {
+			return nil, fmt.Errorf("SOUND_SOCKET_UIDS: %q is not a uid", u)
+		}
+		uids = append(uids, uint32(n))
+	}
+	gid := -1
+	if group != "" {
+		if n, err := strconv.Atoi(group); err == nil {
+			gid = n
+		} else if g, err := user.LookupGroup(group); err == nil {
+			gid, _ = strconv.Atoi(g.Gid)
+		} else {
+			return nil, fmt.Errorf("SOUND_SOCKET_GROUP: %w", err)
+		}
+	}
+	return sound.ListenSocket(path, uids, gid, snd.Handler(), log)
 }
 
 // newMux: the health route, the protected-resource metadata, the MCP endpoint and the
@@ -180,7 +234,7 @@ func newMux(ctx context.Context, log *slog.Logger, db *pgxpool.Pool, cfg config,
 		return nil, err
 	}
 
-	t := &tools.Tools{DB: db, Log: log, Enrich: cfg.enrich, Ctx: ctx}
+	t := &tools.Tools{DB: db, Log: log, Enrich: cfg.enrich, Ctx: ctx, Sound: cfg.sound}
 	server := mcp.NewServer(&mcp.Implementation{Name: "sxsw", Title: "SXSW tracker", Version: version}, &mcp.ServerOptions{
 		Instructions: "The SXSW tracker: artists, speakers, parties, films, venues for each festival year. " +
 			"Start with search or list_parties; use schema then query for anything else.",
@@ -230,6 +284,11 @@ func newMux(ctx context.Context, log *slog.Logger, db *pgxpool.Pool, cfg config,
 		}
 		a := &api.API{DB: db, Log: log}
 		mux.Handle(p+"/", apiVerifier.JSONMiddleware(http.StripPrefix(p, a.Handler())))
+		// The sxsw-sound worker's routes, for running it off apps-1 (on apps-1 it uses
+		// SOUND_SOCKET): the write group, todo included.
+		if cfg.sound != nil {
+			mux.Handle(p+"/v1/sound/", apiVerifier.JSONMiddleware(sound.RequireWrite(http.StripPrefix(p, cfg.sound.Handler()))))
+		}
 	}
 	return mux, nil
 }

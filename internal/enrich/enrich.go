@@ -29,6 +29,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/bjerre-io/sxsw-mcp/internal/genre"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -82,6 +83,8 @@ type Summary struct {
 	Snapshots int            `json:"fan_snapshots"`
 	TopTracks int            `json:"top_track_lists"`
 	YouTube   *YTSummary     `json:"youtube,omitempty"`
+	// Genres: the style vote rerun over the year after the tags may have changed.
+	Genres *genre.Summary `json:"genres,omitempty"`
 }
 
 var errTransient = errors.New("source unavailable")

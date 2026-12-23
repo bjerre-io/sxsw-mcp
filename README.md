@@ -36,6 +36,82 @@ Artist insights (design: docver set `sxsw-artist-insights`):
   YouTube links and links to other showcase acts (view `showcase_links`).
 - `identity_review` (read) and `set_artist_id` (write): uncertain and shared names to
   settle; a person's answer (`how = person`) is kept by later runs.
+- `start_enrichment what=sound` (write): wakes the `sxsw-sound` worker (below), which
+  analyses preview clips of the artists due; `all` doesn't include it (it is a separate
+  program, and its own schedule is `SOUND_EVERY`). `enrichment_status` shows a `sound`
+  block: the worker's last logged run, artists analysed / ok / due / without a source
+  for the latest year, whether a run request is pending, the model sets in use.
+- `set_artist_genre` (write) and `start_enrichment what=genres` (write): the Discogs
+  genre and style per artist (`artist_genre`, below). `set_artist_genre` takes
+  `artist_id` (or `year` and `name`), `genre`, optional `style` and `note`; genre and
+  style must be one of the sound model's classes (`internal/store/seed/discogs_styles.txt`,
+  case ignored), the style under that genre. It writes `source = person`, `confidence`
+  NULL; `clear: true` removes the person's row and the vote decides again.
+  `what=genres` reruns the vote over the year at once and returns the summary.
+  `artist_sources` shows the chosen `genre` (genre, style, source, confidence,
+  disputed, note, the sources that `voted`, `top_candidates`).
+  It also has a `sound` summary (`status`, `model_set`, `analysed`, `clips`, `line`,
+  `styles`, `styles_unsure`; null when not analysed).
+
+- `artist_sound` (read): one artist (`artist_id`, or `year` and `name`): `sound`
+  (`status`, `model_set`, `analysed`, `clips`, `tempo_feel`, `tempo_min`/`tempo_max`,
+  `lufs`, `lra`, `danceability`, `voice`, `approachability`, `engagement`, `spread`,
+  `moods`, `instruments`, `styles`, `styles_unsure`, `line`; null when not analysed),
+  `tracks` (`title`, `source`, `bpm`, `key`, `mode`, `lufs`, `top_style`), `genre`
+  (the block above) and `neighbours` (`rank`, `artist_id`, `name`, `cosine`,
+  `listener_similar`: either act lists the other in `artist_similar` with source
+  lastfm or deezer). Neighbours only for `status = ok`. Never the embedding.
+- `sounds_like` (read): `artist` (name; `year` defaults to the latest) or `artist_id`:
+  its stored sound neighbours; `artists` (up to 5 names of one year): the year's `ok`
+  artists ranked by cosine to the mean of the inputs' unit embeddings (computed in Go),
+  inputs left out. Only inputs with `status = ok` and the first such input's
+  `model_set` are used (`inputs[].used`, `why`); candidates must share that model set.
+  `limit` 10 (max 50). Returns `like` (`rank`, `artist_id`, `name`, `cosine`).
+
+### The sound line
+`internal/sound/read.go` (`Line`, `LineRules`), e.g. "mostly fast (128-164 BPM),
+loud, dark/energetic, guitar-driven, sung". Parts in this order, each left out when
+its input is missing, joined with ", ":
+1. tempo: `tempo_feel` slow / mid / fast as "mostly slow" / "mostly mid-tempo" /
+   "mostly fast", mixed as "mixed tempo", with the tracks' BPM range rounded
+   ("(128-164 BPM)", or "(128 BPM)" when equal);
+2. loudness: "loud" if `lufs` > -9, "quiet" if `lufs` < -14, else nothing;
+3. the top two moods joined with "/";
+4. the top instrument (skipping `voice`) as its family + "-driven": guitar, bass,
+   synth (synthesizer, pad, computer, sampler), beat (drummachine, beat), keys (piano,
+   rhodes, organ, accordion, ...), string (strings, violin, cello, harp, orchestra),
+   horn (brass, trumpet, trombone, saxophone), woodwind (flute, clarinet, oboe,
+   harmonica), drum (drums, percussion, bongo, bell); an unknown label as itself;
+5. voice: "sung" if `voice` >= 0.6, "instrumental" if <= 0.4, else "partly sung".
+
+### The Discogs style vote
+Design: docver set `sxsw-artist-insights`, `changes/sound-analysis.md` (R-4); code in
+`internal/genre`. One row per artist in `artist_genre`, from three sources:
+- **tags** (weight 0.4): the artist's Last.fm and MusicBrainz tags (`artist_tags`),
+  each through `tag_style_map`, weighted by its stored weight 0-1;
+- **sound** (0.4): `artist_sound.styles` (top five, by score) when `status = ok` and
+  not `styles_unsure`;
+- **sxsw** (0.2): the SXSW genre text split on "/" and "," (lower case, trimmed), each
+  part through `tag_style_map`, one vote each.
+
+Tags with no `tag_style_map` row or a NULL genre are ignored. Within a source the votes
+are normalised to sum 1, then multiplied by the source weight; a source with no mapped
+votes is left out, and the others are not rescaled. A genre-only mapping counts toward
+its genre and no style. The winner is the genre with the most weight; its style the
+style with the most weight within that genre (NULL with only genre-level votes);
+`confidence` the winner genre's weight over all weight cast. `disputed`: the tags (or
+the SXSW text when no tag maps) and the sound both voted and their top genres differ.
+`candidates`: every (genre, style) with its `score` and what each source gave
+(`from`), best first. No mapped vote at all: no row (a vote row is deleted). A person's
+row (`source = person`) keeps its genre, style, confidence and note; a vote refreshes
+only `candidates`, `disputed` and `taken`. The weights are starting values.
+
+The vote runs for one artist after each sound result (`POST /v1/sound/{id}`, in the
+same transaction, after the neighbours; the whole year when `replace_model_set`
+dropped rows) and after `record_lastfm` stores tags; for the whole year after each
+MusicBrainz/Deezer run and on `start_enrichment what=genres`. Year runs are logged in
+`refresh_log`, category `genres` (`added` = vote rows written, `changed` = person rows
+refreshed).
 
 The `prompts` table is served as MCP prompts.
 
@@ -59,9 +135,72 @@ For the web app (sxsw-web). It's off unless `API_PREFIX` is set (the fleet uses
   start-time order, each with the same day's overlapping parties (an end time before
   the start time counts as past midnight).
 - `GET /v1/artists/{id}/videos`: the artist's YouTube links in the order to show them.
+- `GET /v1/artists/{id}`: the full card (404 unknown): `id`, `name`, `year`,
+  `country`, `hometown`, `genre` (SXSW text), `austin_local`, `showcase` (`date`,
+  `venue`), `latest_release` / `upcoming_release` (`title`, `date`, or null),
+  `listening` per source, never mixed (`lastfm`: `listeners`, `plays`, `taken`;
+  `deezer`: `fans`, `taken`; the latest snapshot each, or null), `tags` (per source,
+  top 10: `tag`, `weight`), `similar_in_lineup` (listener-similar acts of the same
+  year, either direction: `artist_id`, `name`, `sources`, `weight`), `style` (the
+  Discogs genre block as in `artist_sources`, or null), `sound` (as `artist_sound`'s
+  `sound`, with `line`; no tracks), `sound_neighbours` (as `artist_sound`'s
+  `neighbours`), `videos` (as `/videos`) and `thumbnail` (the first video's
+  `i.ytimg.com/vi/{id}/mqdefault.jpg`, or null).
+- `GET /v1/facets?year=&mode=music`: `year`, `mode`, `artists` (the year's count),
+  `genres` (artists with an `artist_genre` row: `genre`, `count`, `disputed`,
+  `no_style` (genre only), `styles`: `style`, `count`, `disputed`), `listed` (the
+  others by their SXSW genre text split on "/" and ",", lower case: `genre`, `count`;
+  an artist counts under each part) and `none` (neither). Biggest first, then by name.
+  `mode` defaults to music; films and speakers answer 400 "not yet".
 
 Routes name their columns: no notes, sources or source keys. Responses are
 `Cache-Control: private, max-age=60`.
+
+## Sound routes (the sxsw-sound worker)
+Design: docver set `sxsw-artist-insights`, `changes/sound-analysis.md`. The worker
+(C++, `sound/`) does the audio; the server says what is due, stores results and
+recomputes the sound neighbours. The routes are served two ways:
+- under `API_PREFIX` with a token (`aud` = `API_AUDIENCE`) from a member of a
+  `WRITE_GROUPS` group (todo too: it's the worker's), for running the worker off the
+  server. Cloudflare cuts proxied requests at 100 s, so keep `wait`'s timeout under that;
+- on a Unix socket when `SOUND_SOCKET` is set (e.g. `/run/sxsw/sound.sock`): only
+  `/v1/sound/*`, no token. The file is mode 0660 (group: `SOUND_SOCKET_GROUP`, else the
+  process's); with `SOUND_SOCKET_UIDS` the peer's uid (SO_PEERCRED) must be one of them,
+  else 403. A stale socket file is replaced at start and removed at shutdown.
+
+Routes:
+- `GET /v1/sound/todo?year=&limit=`: `{year, artists: [{id, name, country, deezer_id,
+  top_tracks_source, top_tracks, reason, analysed, status}], due, without_source,
+  model_sets, rule}`. `year` defaults to the latest. `deezer_id` is set when the Deezer
+  identity is a `match` or was settled by a person; `top_tracks` are Deezer's, else
+  Last.fm's (for the iTunes fallback). Due (`reason`): `never` analysed; `stale` (more
+  than 90 days ago); `retry` (`too_few_clips` or `no_identity`, more than 30 days ago);
+  `identity_found` (`no_identity`, and a Deezer identity has appeared); `tracks_changed`
+  (`ok`, the top tracks were taken on a later day than the analysis, and one of the
+  first five, intro/interlude/skit/remix/live/acoustic/stripped left out, names no
+  analysed track: enrichment rewrites top tracks weekly, so the date alone would make
+  everyone due every week). Artists with neither a Deezer identity nor top tracks are
+  only counted (`without_source`). Fetch the list once per run: an artist whose top
+  track has no preview stays due.
+- `POST /v1/sound/{artist_id}`: one artist's result, `artist_sound`'s columns plus
+  `tracks` (`artist_sound_tracks`): `model_set`, `status` (`ok` with `clips` >= 2 and
+  an `embedding`, `too_few_clips` with `clips` <= 1, `no_identity` with none),
+  `clips` = the number of `tracks`, `embedding` 1280 floats, probabilities and scores
+  0-1, `moods`/`instruments` `[{name, score}]`, `styles` `[{genre, style, score}]`.
+  Unknown fields are refused (400). The answer carries the artist's style vote (`genre`). The row is replaced, the artist's tracks replaced,
+  and the year's sound neighbours recomputed in the same transaction: each `ok` artist
+  with this `model_set` gets its ten nearest by cosine in `artist_similar` (`source =
+  sound`, `rank` 1-10, weight the cosine clamped to 0-1); `too_few_clips` and
+  `no_identity` artists get none and are nobody's. If the year has `ok` rows from
+  another `model_set`: 409 `model_set_conflict` with `model_sets`, unless the body has
+  `"replace_model_set": true`, which deletes those artists' rows (they become due).
+- `POST /v1/sound/runs`: `{year, analysed, errors, notes}` → a `refresh_log` row,
+  category `sound` (`added` = analysed, `changed` = errors).
+- `GET /v1/sound/wait?timeout=<seconds>` (default 60, at most 300): long poll;
+  `{"run": true, "year": N}` once a run is requested (`start_enrichment what=sound`
+  or `SOUND_EVERY`), else `{"run": false}`. The request is a flag in memory, handed to
+  one waiter; a restart forgets it. The worker loops on it, so the server needs no
+  systemctl rights.
 
 ## Auth
 A request needs a bearer access token from the configured issuer, signed with a key

@@ -50,3 +50,9 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	}
 	return nil
 }
+
+// DiscogsStyles is the sound model's 400 classes, one "Genre---Style" per line: the
+// genres and styles the style vote and set_artist_genre accept.
+//
+//go:embed seed/discogs_styles.txt
+var DiscogsStyles string

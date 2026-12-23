@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/bjerre-io/sxsw-mcp/internal/enrich"
+	"github.com/bjerre-io/sxsw-mcp/internal/genre"
+	"github.com/bjerre-io/sxsw-mcp/internal/sound"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -30,9 +32,15 @@ type YearArgs struct {
 	Year int `json:"year"`
 }
 
+// whatSound: start_enrichment's what for a sound run (the worker, not Go enrichment).
+const whatSound = sound.Category
+
+// whatGenres: start_enrichment's what for the style vote over a year (synchronous).
+const whatGenres = genre.Category
+
 type StartEnrichmentArgs struct {
 	Year *int    `json:"year,omitempty" jsonschema:"festival year (default: the latest)"`
-	What *string `json:"what,omitempty" jsonschema:"all (default), musicbrainz_deezer or youtube"`
+	What *string `json:"what,omitempty" jsonschema:"all (default: musicbrainz_deezer then youtube), musicbrainz_deezer, youtube, sound (wakes the sxsw-sound worker; not part of all) or genres (reruns the style vote now)"`
 }
 
 func rowsJSON(ctx context.Context, tx pgx.Tx, sql string, args ...any) ([]map[string]any, error) {
@@ -99,6 +107,19 @@ func (t *Tools) ArtistSources(ctx context.Context, req *mcp.CallToolRequest, a A
 			}
 			return err
 		}
+		g, err := artistGenre(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		out["genre"] = g
+		if f, err := sound.ReadFeatures(ctx, tx, id); err != nil {
+			return err
+		} else if f != nil {
+			out["sound"] = map[string]any{"status": f.Status, "model_set": f.ModelSet, "analysed": f.Analysed, "clips": f.Clips,
+				"line": f.Line, "styles": f.Styles, "styles_unsure": f.StylesUnsure}
+		} else {
+			out["sound"] = nil
+		}
 		steps := []struct{ key, sql string }{
 			{"artist", `SELECT country, hometown, genre, lastfm_name, lastfm_listeners, lastfm_plays,
 				round(lastfm_plays::numeric / nullif(lastfm_listeners, 0), 1) AS plays_per_listener, lastfm_match, lastfm_checked::text
@@ -160,7 +181,17 @@ func (t *Tools) StartEnrichment(ctx context.Context, req *mcp.CallToolRequest, a
 	if !canWrite(req) {
 		return toolError(errReadOnly)
 	}
-	if t.Enrich == nil {
+	what := enrich.All
+	if a.What != nil {
+		what = *a.What
+	}
+	if what != enrich.All && what != enrich.Sources && what != enrich.YouTube && what != whatSound && what != whatGenres {
+		return toolError(errors.New("what must be all, musicbrainz_deezer, youtube, sound or genres"))
+	}
+	if what == whatSound && t.Sound == nil {
+		return toolError(errors.New("sound analysis is not configured on this server"))
+	}
+	if what != whatSound && what != whatGenres && t.Enrich == nil {
 		return toolError(errors.New("enrichment is not configured on this server"))
 	}
 	year := 0
@@ -174,12 +205,17 @@ func (t *Tools) StartEnrichment(ctx context.Context, req *mcp.CallToolRequest, a
 	if n == 0 {
 		return toolError(errors.New("no artists that year"))
 	}
-	what := enrich.All
-	if a.What != nil {
-		what = *a.What
+	if what == whatGenres {
+		return t.startGenres(ctx, year, n)
 	}
-	if what != enrich.All && what != enrich.Sources && what != enrich.YouTube {
-		return toolError(errors.New("what must be all, musicbrainz_deezer or youtube"))
+	if what == whatSound {
+		t.Sound.Request(year)
+		return result(map[string]any{
+			"requested": true, "year": year, "artists": n, "what": what,
+			"note": "The sxsw-sound worker picks the request up on its next wait (it long-polls the server), " +
+				"analyses the artists due (about 5 s each) and logs the run; enrichment_status shows it under sound.",
+			"sound": t.Sound.Wake(),
+		})
 	}
 	started := t.Enrich.Start(t.Ctx, year, what)
 	return result(map[string]any{
@@ -196,6 +232,13 @@ func (t *Tools) EnrichmentStatus(ctx context.Context, req *mcp.CallToolRequest, 
 		return toolError(errors.New("enrichment is not configured on this server"))
 	}
 	out := map[string]any{"status": t.Enrich.Status()}
+	if t.Sound != nil {
+		snd, err := t.Sound.Status(ctx)
+		if err != nil {
+			return toolError(err)
+		}
+		out["sound"] = snd
+	}
 	var at time.Time
 	var notes string
 	if err := t.DB.QueryRow(ctx, `SELECT run_at, notes FROM refresh_log WHERE category = 'artist-sources' ORDER BY run_at DESC LIMIT 1`).Scan(&at, &notes); err == nil {
@@ -222,12 +265,12 @@ func (t *Tools) registerInsights(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "lastfm_todo", Annotations: ro,
 		Description: "The Last.fm routine's work list: a year's artists never looked up on Last.fm or looked up longer ago than older_than_days, with what to check the page against, and how to record each one."}, t.LastfmTodo)
 	mcp.AddTool(s, &mcp.Tool{Name: "artist_sources", Annotations: ro,
-		Description: "One artist's outside sources: identities in MusicBrainz, Last.fm, Deezer and YouTube with how sure each is, listening snapshots, tags, similar artists, YouTube links, and links to other showcase acts."}, t.ArtistSources)
+		Description: "One artist's outside sources: identities in MusicBrainz, Last.fm, Deezer and YouTube with how sure each is, listening snapshots, tags, similar artists, YouTube links, links to other showcase acts, the chosen Discogs genre and style (genre: genre, style, source vote or person, confidence, disputed, the sources that voted, top candidates), and a sound summary (sound: status, model_set, analysed, clips, the sound line, the styles the audio suggests; artist_sound has the rest)."}, t.ArtistSources)
 	mcp.AddTool(s, &mcp.Tool{Name: "identity_review", Annotations: ro,
 		Description: "Identities a person should settle: a year's uncertain and shared_name matches per source, with notes. Settle them with set_artist_id."}, t.IdentityReview)
 	mcp.AddTool(s, &mcp.Tool{Name: "enrichment_status", Annotations: ro,
-		Description: "Whether an enrichment run (MusicBrainz/Deezer, YouTube) is going, the last runs' results, and the YouTube quota used today."}, t.EnrichmentStatus)
+		Description: "Whether an enrichment run (MusicBrainz/Deezer, YouTube) is going, the last runs' results, the YouTube quota used today, and sound analysis (last worker run, artists analysed, due and without a source for the latest year, a pending run request, model sets in use)."}, t.EnrichmentStatus)
 	mcp.AddTool(s, &mcp.Tool{Name: "start_enrichment",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &f, IdempotentHint: true, Title: "Start an enrichment run"},
-		Description: "Start an enrichment run for a year in the background: musicbrainz_deezer (identities, MusicBrainz tags, Deezer fans and top tracks), youtube (channels, the SXSW playlist pick, popular songs, live performances, within the day's quota) or all. One at a time; MusicBrainz/Deezer also runs weekly and YouTube daily by themselves. Needs the sxsw-write group."}, t.StartEnrichment)
+		Description: "Start an enrichment run for a year in the background: musicbrainz_deezer (identities, MusicBrainz tags, Deezer fans and top tracks), youtube (channels, the SXSW playlist pick, popular songs, live performances, within the day's quota) or all (both, not sound). sound wakes the sxsw-sound worker, which analyses preview clips of the artists due and stores pace, styles and sound neighbours. genres reruns the Discogs style vote over the year at once (it also runs after each MusicBrainz/Deezer run and each sound result). One at a time; MusicBrainz/Deezer also runs weekly and YouTube daily by themselves. Needs the sxsw-write group."}, t.StartEnrichment)
 }

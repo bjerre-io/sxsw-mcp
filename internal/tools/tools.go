@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/bjerre-io/sxsw-mcp/internal/enrich"
+	"github.com/bjerre-io/sxsw-mcp/internal/sound"
 	"log/slog"
 	"slices"
 	"strings"
@@ -31,6 +32,11 @@ var tables = map[string]string{
 
 var searchable = []string{"artists", "speakers", "parties", "films"}
 
+// artistTables are the per-artist outside-source and sound tables (no year column; key
+// artist_id), described by schema next to the year tables.
+var artistTables = []string{"artist_ids", "artist_stats", "artist_tags", "artist_similar", "artist_top_tracks",
+	"artist_videos", "artist_sound", "artist_sound_tracks", "artist_genre", "tag_style_map", "live_channels"}
+
 type Tools struct {
 	DB  *pgxpool.Pool
 	Log *slog.Logger
@@ -38,6 +44,8 @@ type Tools struct {
 	// is the server's lifetime for those runs.
 	Enrich *enrich.Background
 	Ctx    context.Context
+	// Sound holds the sxsw-sound worker's wake-up flag (nil: off).
+	Sound *sound.Service
 }
 
 // readTx runs f in a READ ONLY transaction with the statement timeout.
@@ -111,7 +119,7 @@ func (t *Tools) Schema(ctx context.Context, _ *mcp.CallToolRequest, _ SchemaArgs
 			JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
 			JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
 			WHERE c.relkind = 'r' AND c.relname = ANY($1) AND a.attname <> 'search'
-			ORDER BY c.relname, a.attnum`, keys(tables))
+			ORDER BY c.relname, a.attnum`, append(keys(tables), artistTables...))
 		if err != nil {
 			return err
 		}
@@ -134,8 +142,9 @@ func (t *Tools) Schema(ctx context.Context, _ *mcp.CallToolRequest, _ SchemaArgs
 	}
 	return result(map[string]any{
 		"tables": out,
-		"notes": "Every table has year (festival year). Unique keys: artists/venues/prompts/ai_resources (year, name), " +
+		"notes": "The festival tables have year (festival year). Unique keys: artists/venues/prompts/ai_resources (year, name), " +
 			"speakers (year, name, session_title), parties (year, source_key), films (year, title). " +
+			"The artist_* tables hang off artists.id (artist_id); tag_style_map and live_channels are hand-kept lists. " +
 			"Use the query tool for SQL (PostgreSQL, SELECT only).",
 	})
 }

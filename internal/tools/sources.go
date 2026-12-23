@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/bjerre-io/sxsw-mcp/internal/enrich"
+	"github.com/bjerre-io/sxsw-mcp/internal/genre"
 	"github.com/jackc/pgx/v5"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -138,6 +139,13 @@ func (t *Tools) RecordLastfm(ctx context.Context, req *mcp.CallToolRequest, a Re
 				seen[tag] = true
 			}
 			out["tags"] = len(seen)
+			// the tags vote in the style vote: rerun it for this artist
+			if err := genre.Lock(ctx, tx, a.Year); err != nil {
+				return err
+			}
+			if _, err := genre.Refresh(ctx, tx, a.Year, id); err != nil {
+				return err
+			}
 		}
 		if a.Similar != nil {
 			if _, err := tx.Exec(ctx, `DELETE FROM artist_similar WHERE artist_id = $1 AND source = 'lastfm'`, id); err != nil {

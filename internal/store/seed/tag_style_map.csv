@@ -1,0 +1,107 @@
+tag,genre,style,note
+alt-country,Rock,Country Rock,no alt-country style; Country Rock fits better than plain Country
+alt-folk,"Folk, World, & Country",Folk,
+alt-rock,Rock,Alternative Rock,
+alternative,Rock,Alternative Rock,"Apple Music genre ""Alternative"" = alternative rock"
+alternative pop,Pop,Indie Pop,alt-pop: closest is Indie Pop
+alternative rock,Rock,Alternative Rock,
+american,,,place
+americana rock,Rock,Country Rock,roots/Americana rock; Folk Rock is the other option
+art punk,Rock,Post-Punk,art punk (Wire etc.) is filed under Post-Punk on Discogs
+art rock,Rock,Art Rock,
+austin,,,place
+banda,Latin,,no Banda style in the model; genre only
+blues rock,Rock,Blues Rock,
+bounce,Hip Hop,Bounce,New Orleans bounce
+british,,,place
+chilean,,,place
+classical,Classical,,
+corridos,Latin,Norteño,corridos (incl. tumbados) are played norteño/sierreño; no own style
+cosmic country,Rock,Country Rock,Gram Parsons lineage = Country Rock
+cosmic soul,Funk / Soul,Psychedelic,cosmic soul ~ psychedelic soul; plain Soul is the other option
+crossover metal,Rock,Thrash,crossover thrash
+cumbia,Latin,Cumbia,
+dance,Electronic,,vague; genre only
+dance punk,Rock,Post-Punk,dance-punk has no Discogs style; filed as Post-Punk (sometimes Electroclash)
+dance-pop,Electronic,Dance-pop,
+dark disco,Electronic,Nu-Disco,"dark disco: slow, dark Nu-Disco/techno"
+darkwave,Electronic,Darkwave,
+dream pop,Rock,Dream Pop,Discogs files Dream Pop under Rock
+drum and bass,Electronic,Drum n Bass,
+dubstep,Electronic,Dubstep,
+electro-punk,Electronic,Electroclash,electropunk is filed as Electroclash
+electronic,Electronic,,
+electronic dance,Electronic,,
+electronic folk,"Folk, World, & Country",Folk,folktronica; could also be Electronic (Downtempo)
+electronic no wave,Rock,No Wave,
+electronica,Electronic,,
+electropop,Electronic,Synth-pop,
+european rap,Hip Hop,,
+evil disco,Electronic,Nu-Disco,
+experimental,,,too vague: Rock---Experimental or Electronic---Experimental; ignored
+experimental punk,Rock,Punk,
+experimental rock,Rock,Experimental,
+female vocalists,,,"voice, not a style"
+folk,"Folk, World, & Country",Folk,
+garage punk,Rock,Garage Rock,garage punk: Garage Rock rather than Punk
+garage rock,Rock,Garage Rock,
+grunge,Rock,Grunge,
+hardcore,Rock,Hardcore,hardcore punk (Electronic---Hardcore is the rave style)
+hip hop,Hip Hop,,
+hip-hop,Hip Hop,,
+house,Electronic,House,
+houston hip-hop,Hip Hop,,regional; could be Screw but not reliably
+indie,Rock,,"vague: most ""indie"" acts on this lineup are indie rock or indie pop; genre only, no style"
+indie alternative,Rock,Indie Rock,
+indie folk,"Folk, World, & Country",Folk,
+indie pop,Pop,Indie Pop,
+indie rock,Rock,Indie Rock,
+indie twang,Rock,Country Rock,twangy indie: Country Rock
+instrumental country,"Folk, World, & Country",Country,
+italian rap,Hip Hop,,
+jazz,Jazz,,
+jazz fusion,Jazz,Fusion,
+jazz rock,Jazz,Jazz-Rock,
+jazz-funk,Jazz,Jazz-Funk,
+latin,Latin,,
+lgbt music,,,"identity, not a sound"
+lo-fi indie rock,Rock,Lo-Fi,the specific style; Indie Rock comes from the other tags
+male vocalists,,,"voice, not a style"
+math rock,Rock,Math Rock,
+mexican,,,place
+neo soul,Funk / Soul,Neo Soul,
+new wave,Rock,New Wave,Rock---New Wave (the model also has Electronic---New Wave)
+noise rock,Rock,Noise,
+norteño,Latin,Norteño,
+norteño sax,Latin,Norteño,
+nu jazz,Electronic,Future Jazz,Discogs calls nu jazz Future Jazz (Electronic)
+pop,Pop,,
+post-grunge,Rock,Alternative Rock,"post-grunge is filed as Alternative Rock / Hard Rock, not Grunge"
+post-punk,Rock,Post-Punk,
+post-rock,Rock,Post Rock,
+psych rock,Rock,Psychedelic Rock,
+psychedelic indie,Rock,Psychedelic Rock,
+psychedelic rock,Rock,Psychedelic Rock,
+punk,Rock,Punk,
+punk rock,Rock,Punk,
+r&b,Funk / Soul,Contemporary R&B,modern R&B (Rhythm & Blues is the 1950s style)
+rap,Hip Hop,,
+reggaeton,Latin,Reggaeton,
+rock,Rock,,
+rock and roll,Rock,Rock & Roll,
+seen live,,,listening habit
+shame core,,,joke/unknown tag
+shoegaze,Rock,Shoegaze,
+sierreño,Latin,Norteño,no sierreño style; Norteño is the nearest
+singer-songwriter,,,"a role, not a sound: folk or pop; ignored"
+soul,Funk / Soul,Soul,
+surf rock,Rock,Surf,
+tejano,Latin,Tejano,
+texas,,,place
+texas country,"Folk, World, & Country",Country,
+texas hip-hop,Hip Hop,,regional
+trap,Hip Hop,Trap,
+uk,,,place
+urban pop,Funk / Soul,Contemporary R&B,urban pop = pop R&B
+usa,,,place
+yacht rock,Rock,Soft Rock,yacht rock = soft rock / AOR

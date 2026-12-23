@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bjerre-io/sxsw-mcp/internal/genre"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -76,6 +77,14 @@ func (b *Background) Start(ctx context.Context, year int, what string) bool {
 		if what != Sources && err == nil {
 			yt, yerr := RunYouTube(ctx, b.Pool, year, b.Cfg)
 			sum.YouTube, err = &yt, yerr
+		}
+		if what != YouTube && ctx.Err() == nil {
+			// tags may have changed: rerun the style vote over the year
+			if g, gerr := genre.RunYear(ctx, b.Pool, year); gerr != nil {
+				b.Cfg.Log.Warn("genre vote", "year", year, "err", gerr)
+			} else {
+				sum.Genres = &g
+			}
 		}
 		b.mu.Lock()
 		defer b.mu.Unlock()
