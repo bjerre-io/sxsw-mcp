@@ -3,7 +3,6 @@
   "backend": "dolt",
   "dolt_mode": "server",
   "dolt_server_host": "10.42.0.3",
-  "dolt_server_port": 3307,
   "dolt_server_user": "dan",
   "dolt_database": "sxsw_mcp",
   "project_id": "1461df58-3cb6-41c0-82ef-01a798f932a2"
