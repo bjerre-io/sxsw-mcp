@@ -5,6 +5,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/bjerre-io/sxsw-mcp/internal/enrich"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -29,7 +31,8 @@ type YearArgs struct {
 }
 
 type StartEnrichmentArgs struct {
-	Year *int `json:"year,omitempty" jsonschema:"festival year (default: the latest)"`
+	Year *int    `json:"year,omitempty" jsonschema:"festival year (default: the latest)"`
+	What *string `json:"what,omitempty" jsonschema:"all (default), musicbrainz_deezer or youtube"`
 }
 
 func rowsJSON(ctx context.Context, tx pgx.Tx, sql string, args ...any) ([]map[string]any, error) {
@@ -74,8 +77,8 @@ func (t *Tools) LastfmTodo(ctx context.Context, req *mcp.CallToolRequest, a Last
 			"artists": rows,
 			"due":     left,
 			"how": "For each artist: look the page up with the Last.fm connector (get_artist_info by page if given, else by name; " +
-				"get_similar_artists), check its tags and bio against country, hometown and genre, then call record_lastfm with " +
-				"match (match, shared_name, uncertain, not_found), page, listeners, plays, tags in order, similar with match 0-1. " +
+				"get_similar_artists, get_artist_top_tracks), check its tags and bio against country, hometown and genre, then call record_lastfm with " +
+				"match (match, shared_name, uncertain, not_found), page, listeners, plays, tags in order, similar with match 0-1, top_tracks in order. " +
 				"settled_by_person: use that page, the match is already decided. Finish with log_refresh (category lastfm).",
 		}
 		return nil
@@ -104,6 +107,8 @@ func (t *Tools) ArtistSources(ctx context.Context, req *mcp.CallToolRequest, a A
 			{"snapshots", `SELECT source, taken::text, listeners, plays, fans FROM artist_stats WHERE artist_id = $1 ORDER BY source, taken DESC LIMIT 20`},
 			{"tags", `SELECT source, tag, round(weight::numeric, 2) AS weight FROM artist_tags WHERE artist_id = $1 ORDER BY source, weight DESC`},
 			{"similar", `SELECT source, other_name, round(weight::numeric, 2) AS weight FROM artist_similar WHERE artist_id = $1 ORDER BY source, weight DESC LIMIT 30`},
+			{"videos", `SELECT kind, rank, 'https://www.youtube.com/watch?v=' || video_id AS url, title, channel_title, views, duration_s, track, how, hidden
+				FROM artist_videos WHERE artist_id = $1 ORDER BY hidden, array_position(array['sxsw','popular','live'], kind), rank`},
 			{"showcase_links", `SELECT other, source, round(weight::numeric, 2) AS weight FROM showcase_links WHERE year = $1 AND artist = $2
 				UNION SELECT artist, source, round(weight::numeric, 2) FROM showcase_links WHERE year = $1 AND other = $2 ORDER BY 3 DESC`},
 		}
@@ -169,10 +174,18 @@ func (t *Tools) StartEnrichment(ctx context.Context, req *mcp.CallToolRequest, a
 	if n == 0 {
 		return toolError(errors.New("no artists that year"))
 	}
-	started := t.Enrich.Start(t.Ctx, year)
+	what := enrich.All
+	if a.What != nil {
+		what = *a.What
+	}
+	if what != enrich.All && what != enrich.Sources && what != enrich.YouTube {
+		return toolError(errors.New("what must be all, musicbrainz_deezer or youtube"))
+	}
+	started := t.Enrich.Start(t.Ctx, year, what)
 	return result(map[string]any{
-		"started": started, "year": year, "artists": n,
-		"note": "Runs in the background, about 3-4 s per artist (MusicBrainz allows one request a second). " +
+		"started": started, "year": year, "artists": n, "what": what,
+		"note": "Runs in the background, about 3-4 s per artist (MusicBrainz allows one request a second); " +
+			"the YouTube step stops when the day's quota is spent and carries on in the next run. " +
 			"enrichment_status shows progress and the result; identity_review lists what's left to settle.",
 		"status": t.Enrich.Status(),
 	})
@@ -188,6 +201,18 @@ func (t *Tools) EnrichmentStatus(ctx context.Context, req *mcp.CallToolRequest, 
 	if err := t.DB.QueryRow(ctx, `SELECT run_at, notes FROM refresh_log WHERE category = 'artist-sources' ORDER BY run_at DESC LIMIT 1`).Scan(&at, &notes); err == nil {
 		out["last_logged"] = map[string]any{"run_at": at, "notes": notes}
 	}
+	yt := map[string]any{"key_set": t.Enrich.Cfg.YouTubeKey != "", "daily_units": t.Enrich.Cfg.YouTubeDailyUnits}
+	var used int
+	t.DB.QueryRow(ctx, `SELECT coalesce((SELECT units FROM youtube_quota WHERE day = (now() AT TIME ZONE 'America/Los_Angeles')::date), 0)`).Scan(&used)
+	yt["units_used_today"] = used
+	var noChannel, noLive int
+	t.DB.QueryRow(ctx, `SELECT count(*) FILTER (WHERE c.channel_checked IS NULL), count(*) FILTER (WHERE c.live_checked IS NULL)
+		FROM artists a LEFT JOIN youtube_checks c ON c.artist_id = a.id WHERE a.year = (SELECT max(year) FROM artists)`).Scan(&noChannel, &noLive)
+	yt["latest_year_artists_never_checked"] = map[string]int{"channel": noChannel, "live": noLive}
+	if err := t.DB.QueryRow(ctx, `SELECT run_at, notes FROM refresh_log WHERE category = 'youtube' ORDER BY run_at DESC LIMIT 1`).Scan(&at, &notes); err == nil {
+		yt["last_logged"] = map[string]any{"run_at": at, "notes": notes}
+	}
+	out["youtube"] = yt
 	return result(out)
 }
 
@@ -197,12 +222,12 @@ func (t *Tools) registerInsights(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "lastfm_todo", Annotations: ro,
 		Description: "The Last.fm routine's work list: a year's artists never looked up on Last.fm or looked up longer ago than older_than_days, with what to check the page against, and how to record each one."}, t.LastfmTodo)
 	mcp.AddTool(s, &mcp.Tool{Name: "artist_sources", Annotations: ro,
-		Description: "One artist's outside sources: identities in MusicBrainz, Last.fm and Deezer with how sure each is, listening snapshots, tags, similar artists, and links to other showcase acts."}, t.ArtistSources)
+		Description: "One artist's outside sources: identities in MusicBrainz, Last.fm, Deezer and YouTube with how sure each is, listening snapshots, tags, similar artists, YouTube links, and links to other showcase acts."}, t.ArtistSources)
 	mcp.AddTool(s, &mcp.Tool{Name: "identity_review", Annotations: ro,
 		Description: "Identities a person should settle: a year's uncertain and shared_name matches per source, with notes. Settle them with set_artist_id."}, t.IdentityReview)
 	mcp.AddTool(s, &mcp.Tool{Name: "enrichment_status", Annotations: ro,
-		Description: "Whether a MusicBrainz/Deezer enrichment run is going, and the last run's result."}, t.EnrichmentStatus)
+		Description: "Whether an enrichment run (MusicBrainz/Deezer, YouTube) is going, the last runs' results, and the YouTube quota used today."}, t.EnrichmentStatus)
 	mcp.AddTool(s, &mcp.Tool{Name: "start_enrichment",
-		Annotations: &mcp.ToolAnnotations{DestructiveHint: &f, IdempotentHint: true, Title: "Start a MusicBrainz/Deezer run"},
-		Description: "Start a MusicBrainz/Deezer enrichment run for a year in the background (identities, MusicBrainz tags, Deezer fan snapshots). One at a time; it also runs weekly by itself. Needs the sxsw-write group."}, t.StartEnrichment)
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: &f, IdempotentHint: true, Title: "Start an enrichment run"},
+		Description: "Start an enrichment run for a year in the background: musicbrainz_deezer (identities, MusicBrainz tags, Deezer fans and top tracks), youtube (channels, the SXSW playlist pick, popular songs, live performances, within the day's quota) or all. One at a time; MusicBrainz/Deezer also runs weekly and YouTube daily by themselves. Needs the sxsw-write group."}, t.StartEnrichment)
 }

@@ -212,7 +212,7 @@ func TestTools(t *testing.T) {
 	for _, x := range lt.Tools {
 		names = append(names, x.Name)
 	}
-	if strings.Join(names, ",") != "artist_sources,enrichment_status,identity_review,lastfm_todo,list,list_parties,log_refresh,query,record_lastfm,schema,search,set_artist_id,start_enrichment,upsert_ai_resource,upsert_artist,upsert_film,upsert_party,upsert_speaker,upsert_venue" {
+	if strings.Join(names, ",") != "add_video,artist_sources,artist_videos,enrichment_status,hide_video,identity_review,lastfm_todo,list,list_parties,log_refresh,query,record_lastfm,schema,search,set_artist_id,start_enrichment,upsert_ai_resource,upsert_artist,upsert_film,upsert_party,upsert_speaker,upsert_venue" {
 		t.Fatalf("tools: %v", names)
 	}
 
@@ -487,6 +487,25 @@ func TestInsights(t *testing.T) {
 	review := ok(r, "identity_review", map[string]any{"year": 2027})
 	if len(review["to_settle"].([]any)) != 1 {
 		t.Fatalf("review: %v", review)
+	}
+	// YouTube links: a person adds one and drops it again; readers see the result
+	ok(w, "add_video", map[string]any{"year": 2027, "name": "The Velvet Comets", "video_id": "https://youtu.be/dQw4w9WgXcQ?t=3", "kind": "live"})
+	if v := ok(r, "artist_videos", map[string]any{"year": 2027, "name": "The Velvet Comets"}); len(v["videos"].([]any)) != 1 ||
+		!strings.Contains(mustJSON(v), "watch?v=dQw4w9WgXcQ") {
+		t.Fatalf("videos after add: %v", v)
+	}
+	if out, isErr := call(t, r, "hide_video", map[string]any{"year": 2027, "name": "The Velvet Comets", "video_id": "dQw4w9WgXcQ"}); !isErr {
+		t.Fatalf("a reader hid a video: %v", out)
+	}
+	if out, isErr := call(t, w, "add_video", map[string]any{"year": 2027, "name": "The Velvet Comets", "video_id": "not a video", "kind": "live"}); !isErr {
+		t.Fatalf("accepted a bad id: %v", out)
+	}
+	ok(w, "hide_video", map[string]any{"year": 2027, "name": "The Velvet Comets", "video_id": "dQw4w9WgXcQ"})
+	if v := ok(r, "artist_videos", map[string]any{"year": 2027, "name": "The Velvet Comets"}); len(v["videos"].([]any)) != 0 || v["hidden"] != float64(1) {
+		t.Fatalf("videos after hide: %v", v)
+	}
+	if yt := ok(r, "enrichment_status", map[string]any{})["youtube"].(map[string]any); yt["key_set"] != false {
+		t.Fatalf("youtube status: %v", yt)
 	}
 	// starting a run needs the write group; a reader can watch it
 	if out, isErr := call(t, r, "start_enrichment", map[string]any{"year": 2027}); !isErr {

@@ -20,12 +20,20 @@ Artist insights (design: docver set `sxsw-artist-insights`):
 - `lastfm_todo` (read): the Last.fm routine's work list. Last.fm needs a paid key for its
   API, so a Claude routine looks artists up with the Last.fm connector and writes them
   with `record_lastfm` (write): identity and how sure, a dated listening snapshot, tags,
-  similar artists. Figures, tags and edges are stored only for a `match`.
+  similar artists, top tracks. Figures, tags, edges and tracks are stored only for a `match`.
 - `start_enrichment` (write) and `enrichment_status` (read): MusicBrainz and Deezer
-  (identity, MusicBrainz tags, Deezer fan snapshots), run in the background by the
-  server, also every `ENRICH_EVERY` (default a week). No keys needed.
-- `artist_sources` (read): one artist's identities, snapshots, tags, similar artists and
-  links to other showcase acts (view `showcase_links`).
+  (identity, MusicBrainz tags, Deezer fan snapshots and top tracks), run in the
+  background by the server, also every `ENRICH_EVERY` (default a week), no keys needed;
+  and YouTube (below), every `YOUTUBE_EVERY` (default a day). `what` picks one or both.
+- `artist_videos` (read), `hide_video` and `add_video` (write): YouTube links per
+  artist: SXSW's showcase-playlist pick (`YOUTUBE_SXSW_PLAYLISTS`), up to three popular
+  songs from the artist's channel, up to two live performances (session channels in
+  `live_channels` first). Needs `YOUTUBE_API_KEY`; the run stops for the day at
+  `YOUTUBE_DAILY_UNITS` and carries on in the next. Every run refreshes the stored
+  videos, and rows not refreshed for 30 days are dropped (YouTube's storage rule). A
+  hidden video is never picked again; an added one is kept.
+- `artist_sources` (read): one artist's identities, snapshots, tags, similar artists,
+  YouTube links and links to other showcase acts (view `showcase_links`).
 - `identity_review` (read) and `set_artist_id` (write): uncertain and shared names to
   settle; a person's answer (`how = person`) is kept by later runs.
 
@@ -50,6 +58,7 @@ For the web app (sxsw-web). It's off unless `API_PREFIX` is set (the fleet uses
 - `GET /v1/parties?year=&date=&venue_id=&free=1&no_badge=1&include_cancelled=1`: in
   start-time order, each with the same day's overlapping parties (an end time before
   the start time counts as past midnight).
+- `GET /v1/artists/{id}/videos`: the artist's YouTube links in the order to show them.
 
 Routes name their columns: no notes, sources or source keys. Responses are
 `Cache-Control: private, max-age=60`.

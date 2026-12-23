@@ -35,6 +35,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/years", a.years)
 	mux.HandleFunc("GET /v1/venues", a.venues)
 	mux.HandleFunc("GET /v1/parties", a.parties)
+	mux.HandleFunc("GET /v1/artists/{id}/videos", a.artistVideos)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not_found", "no such route")
 	})
@@ -238,4 +239,31 @@ func (a *API) parties(w http.ResponseWriter, r *http.Request) {
 		  'parties', coalesce((SELECT jsonb_agg(j ORDER BY n) FROM rows WHERE n <= `+strconv.Itoa(partyCap)+`), '[]'),
 		  'truncated', (SELECT count(*) > `+strconv.Itoa(partyCap)+` FROM rows))`,
 		y, d, venue, free, noBadge, cancelled)
+}
+
+// GET /v1/artists/{id}/videos: the artist's YouTube links (SXSW's pick, popular, live),
+// in the order to show them; 404 for an unknown artist.
+func (a *API) artistVideos(w http.ResponseWriter, r *http.Request) {
+	n, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || n <= 0 {
+		writeErr(w, http.StatusBadRequest, "bad_request", "id: want a positive integer")
+		return
+	}
+	var exists bool
+	if err := a.readTx(r.Context(), func(tx pgx.Tx) error {
+		return tx.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM artists WHERE id = $1)`, n).Scan(&exists)
+	}); err != nil {
+		writeErr(w, http.StatusInternalServerError, "server_error", "query failed")
+		return
+	}
+	if !exists {
+		writeErr(w, http.StatusNotFound, "not_found", "no such artist")
+		return
+	}
+	a.serve(w, r, `
+		SELECT jsonb_build_object('artist_id', $1::bigint, 'videos', coalesce(jsonb_agg(jsonb_build_object(
+		  'video_id', video_id, 'kind', kind, 'title', title, 'channel', channel_title, 'views', views,
+		  'duration_s', duration_s, 'published', published, 'track', track, 'how', how)
+		  ORDER BY array_position(array['sxsw','popular','live'], kind), rank), '[]'))
+		FROM artist_videos WHERE artist_id = $1 AND NOT hidden`, n)
 }

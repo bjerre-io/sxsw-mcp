@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bjerre-io/sxsw-mcp/internal/enrich"
 	"github.com/jackc/pgx/v5"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -33,15 +34,16 @@ type RecordLastfmArgs struct {
 	Plays     *int64          `json:"plays,omitempty"`
 	Tags      []LastfmTag     `json:"tags,omitempty" jsonschema:"the page's top tags in Last.fm's order; weighted by rank"`
 	Similar   []LastfmSimilar `json:"similar,omitempty" jsonschema:"similar artists with Last.fm's match"`
+	TopTracks []string        `json:"top_tracks,omitempty" jsonschema:"the page's top tracks, most played first (get_artist_top_tracks); used to find the artist's YouTube videos"`
 	Note      *string         `json:"note,omitempty" jsonschema:"why the match is what it is, for shared_name and uncertain"`
 }
 
 type SetArtistIDArgs struct {
 	Year         int     `json:"year"`
 	Name         string  `json:"name" jsonschema:"the artist's name in the tracker"`
-	Source       string  `json:"source" jsonschema:"musicbrainz, lastfm, deezer or discogs"`
+	Source       string  `json:"source" jsonschema:"musicbrainz, lastfm, deezer, discogs, youtube (their channel) or youtube_topic (the auto-generated '- Topic' channel)"`
 	Match        string  `json:"match" jsonschema:"match, shared_name, uncertain or not_found"`
-	ExternalID   *string `json:"external_id,omitempty" jsonschema:"MBID, Deezer artist id; for lastfm the page name"`
+	ExternalID   *string `json:"external_id,omitempty" jsonschema:"MBID, Deezer artist id, YouTube channel id (UC…); for lastfm the page name"`
 	ExternalName *string `json:"external_name,omitempty"`
 	Note         *string `json:"note,omitempty"`
 }
@@ -158,6 +160,12 @@ func (t *Tools) RecordLastfm(ctx context.Context, req *mcp.CallToolRequest, a Re
 			}
 			out["similar"] = len(seen)
 		}
+		if a.TopTracks != nil {
+			if err := enrich.WriteTopTracks(ctx, tx, id, "lastfm", a.TopTracks, today); err != nil {
+				return err
+			}
+			out["top_tracks"] = len(a.TopTracks)
+		}
 		return nil
 	})
 	if err != nil {
@@ -198,9 +206,9 @@ func (t *Tools) registerSources(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "record_lastfm",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &f, IdempotentHint: true, Title: "Record an artist's Last.fm data"},
 		Description: "Record what Last.fm says about one showcase artist (key: year, name): which page is theirs and how sure (match, shared_name, uncertain, not_found), listeners, plays, top tags in order, similar artists with their match 0-1. " +
-			"Figures, tags and similar artists are stored only for match. Replaces the artist's earlier Last.fm tags and similar artists; adds a dated listening snapshot; updates the lastfm_* columns on artists. " +
+			"Figures, tags, similar artists and top tracks are stored only for match. Replaces the artist's earlier Last.fm tags and similar artists; adds a dated listening snapshot; updates the lastfm_* columns on artists. " +
 			"An identity a person settled (set_artist_id) is kept. Needs the sxsw-write group."}, t.RecordLastfm)
 	mcp.AddTool(s, &mcp.Tool{Name: "set_artist_id",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &f, IdempotentHint: true, Title: "Settle an artist's identity in a source"},
-		Description: "Settle which entry in an outside source (musicbrainz, lastfm, deezer, discogs) is a showcase artist, as a person decided it. Jobs and routines don't overwrite it. Needs the sxsw-write group."}, t.SetArtistID)
+		Description: "Settle which entry in an outside source (musicbrainz, lastfm, deezer, discogs, youtube, youtube_topic) is a showcase artist, as a person decided it. Jobs and routines don't overwrite it. Needs the sxsw-write group."}, t.SetArtistID)
 }

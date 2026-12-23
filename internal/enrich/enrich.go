@@ -41,6 +41,11 @@ type Config struct {
 	Backoff     []time.Duration
 	HTTP        *http.Client
 	Log         *slog.Logger
+
+	YouTube           string           // https://www.googleapis.com/youtube/v3
+	YouTubeKey        string           // YOUTUBE_API_KEY; empty: the YouTube step is skipped
+	YouTubeDailyUnits int              // stop at this many quota units a Pacific day
+	SXSWPlaylists     map[int][]string // the festival's showcase playlists per year
 }
 
 // Defaults: the public services. network is "" (IPv6 or IPv4) or "tcp4": MusicBrainz
@@ -61,6 +66,9 @@ func Defaults(userAgent, network string, log *slog.Logger) Config {
 		Backoff:     []time.Duration{3 * time.Second, 10 * time.Second, 30 * time.Second},
 		HTTP:        client,
 		Log:         log,
+
+		YouTube:           "https://www.googleapis.com/youtube/v3",
+		YouTubeDailyUnits: 9000,
 	}
 }
 
@@ -72,6 +80,8 @@ type Summary struct {
 	Kept      int            `json:"kept_person"`
 	Errors    int            `json:"errors"`
 	Snapshots int            `json:"fan_snapshots"`
+	TopTracks int            `json:"top_track_lists"`
+	YouTube   *YTSummary     `json:"youtube,omitempty"`
 }
 
 var errTransient = errors.New("source unavailable")
@@ -114,6 +124,15 @@ func (r *runner) get(ctx context.Context, rawURL string, mb bool, out any) error
 		}
 		if res.StatusCode != 200 {
 			return fmt.Errorf("%s: %s", rawURL, res.Status)
+		}
+		// Deezer answers 200 with {"error": {...}} when it limits a client (quota code 4),
+		// and MusicBrainz's busy page is {"error": "..."}: an outage, never an answer.
+		var probe struct {
+			Error json.RawMessage `json:"error"`
+		}
+		if json.Unmarshal(body, &probe) == nil && len(probe.Error) > 0 && string(probe.Error) != "null" {
+			last = fmt.Errorf("%s: error in answer: %.200s", rawURL, probe.Error)
+			continue
 		}
 		return json.Unmarshal(body, out)
 	}
@@ -249,18 +268,41 @@ type identity struct {
 	match, externalID, externalName, how, note string
 }
 
+// mbSearch runs one MusicBrainz artist search. A search answer always carries count;
+// one without it (a busy or load-shedding front end answering 200) is an outage, not
+// an empty result (sx-ucn: 59 artists were written not_found while search shed load).
+func (r *runner) mbSearch(ctx context.Context, query string) ([]mbArtist, error) {
+	var res struct {
+		Count   *int       `json:"count"`
+		Artists []mbArtist `json:"artists"`
+		Error   string     `json:"error"`
+	}
+	if err := r.get(ctx, fmt.Sprintf("%s/artist?query=%s&fmt=json&limit=10", r.cfg.MusicBrainz, url.QueryEscape(query)), true, &res); err != nil {
+		return nil, err
+	}
+	if res.Count == nil || res.Error != "" {
+		return nil, fmt.Errorf("%w: musicbrainz search answered without a count (%s)", errTransient, res.Error)
+	}
+	return res.Artists, nil
+}
+
 // musicbrainz finds the artist's MusicBrainz entry.
 func (r *runner) musicbrainz(ctx context.Context, a artist) (identity, *mbArtist, error) {
-	var res struct {
-		Artists []mbArtist `json:"artists"`
-	}
-	q := url.QueryEscape(fmt.Sprintf(`artist:"%s"`, strings.ReplaceAll(a.name, `"`, ``)))
-	if err := r.get(ctx, fmt.Sprintf("%s/artist?query=%s&fmt=json&limit=10", r.cfg.MusicBrainz, q), true, &res); err != nil {
+	plain := strings.ReplaceAll(a.name, `"`, ``)
+	found, err := r.mbSearch(ctx, fmt.Sprintf(`artist:"%s"`, plain))
+	if err != nil {
 		return identity{}, nil, err
+	}
+	if len(found) == 0 {
+		// Nothing for the phrase: ask once more without the field and quotes before
+		// saying not_found, so one odd answer doesn't become an identity.
+		if found, err = r.mbSearch(ctx, plain); err != nil {
+			return identity{}, nil, err
+		}
 	}
 	var same, sure []mbArtist
 	var hows []string
-	for _, c := range res.Artists {
+	for _, c := range found {
 		named := norm(c.Name) == norm(a.name)
 		for _, al := range c.Aliases {
 			named = named || norm(al.Name) == norm(a.name)
@@ -382,6 +424,53 @@ func (r *runner) sharedTrack(ctx context.Context, dzID, mbid string) (bool, erro
 	return false, nil
 }
 
+// deezerTop: the Deezer artist's top tracks, most played first.
+func (r *runner) deezerTop(ctx context.Context, dzID string) ([]string, error) {
+	var top struct {
+		Data []struct {
+			Title string `json:"title"`
+		} `json:"data"`
+	}
+	if err := r.get(ctx, fmt.Sprintf("%s/artist/%s/top?limit=10", r.cfg.Deezer, dzID), false, &top); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, x := range top.Data {
+		out = append(out, x.Title)
+	}
+	return out, nil
+}
+
+// WriteTopTracks replaces an artist's top tracks from one source (deezer, lastfm).
+// Duplicates (the same song twice, as edits) keep their first rank.
+func WriteTopTracks(ctx context.Context, db interface {
+	Begin(context.Context) (pgx.Tx, error)
+}, artistID int64, source string, titles []string, today string) error {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	if _, err := tx.Exec(ctx, `DELETE FROM artist_top_tracks WHERE artist_id = $1 AND source = $2`, artistID, source); err != nil {
+		return err
+	}
+	seen, rank := map[string]bool{}, 0
+	for _, title := range titles {
+		title = strings.TrimSpace(title)
+		k := norm(trackCore(title))
+		if k == "" || seen[k] {
+			continue
+		}
+		seen[k] = true
+		rank++
+		if _, err := tx.Exec(ctx, `INSERT INTO artist_top_tracks (artist_id, source, rank, title, taken) VALUES ($1, $2, $3, $4, $5)`,
+			artistID, source, rank, title, today); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
 // Run enriches every artist of a year and logs the run in refresh_log.
 func Run(ctx context.Context, pool *pgxpool.Pool, year int, cfg Config) (Summary, error) {
 	r := &runner{cfg: cfg}
@@ -454,6 +543,16 @@ func Run(ctx context.Context, pool *pgxpool.Pool, year int, cfg Config) (Summary
 				return sum, err
 			}
 			sum.Snapshots++
+			titles, err := r.deezerTop(ctx, id.externalID)
+			if err != nil {
+				log.Warn("deezer top", "err", err)
+				sum.Errors++
+				continue
+			}
+			if err := WriteTopTracks(ctx, pool, a.id, "deezer", titles, today); err != nil {
+				return sum, err
+			}
+			sum.TopTracks++
 		}
 	}
 	notes, _ := json.Marshal(sum)

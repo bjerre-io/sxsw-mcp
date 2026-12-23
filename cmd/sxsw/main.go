@@ -12,7 +12,11 @@
 //	API_AUDIENCE    sxsw-web        (the Rauthy client whose tokens the JSON API takes)
 //	ENRICH_EVERY    168h            (MusicBrainz/Deezer enrichment in the background; 0: only on request)
 //	ENRICH_USER_AGENT               (sent to MusicBrainz and Deezer; default sxsw/<version>)
-//	ENRICH_NETWORK                  (tcp4: reach MusicBrainz and Deezer over IPv4 only)
+//	ENRICH_NETWORK                  (tcp4: reach MusicBrainz, Deezer and YouTube over IPv4 only)
+//	YOUTUBE_API_KEY                 (YouTube Data API v3; unset: no YouTube links)
+//	YOUTUBE_EVERY   24h             (the YouTube step's schedule; it carries on where the quota stopped it)
+//	YOUTUBE_DAILY_UNITS 9000        (stop for the day at this many quota units; Google gives 10,000)
+//	YOUTUBE_SXSW_PLAYLISTS          (the festival's showcase playlists: 2027=PL…,2026=PL…)
 package main
 
 import (
@@ -24,6 +28,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -59,6 +64,26 @@ func list(s string) []string {
 	return out
 }
 
+// playlists: "2027=PLa,PLb;2026=PLc" or "2027=PLa,2026=PLc".
+func playlists(s string) (map[int][]string, error) {
+	out := map[int][]string{}
+	year := 0
+	for _, part := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ';' || r == ' ' }) {
+		if y, id, ok := strings.Cut(part, "="); ok {
+			n, err := strconv.Atoi(y)
+			if err != nil {
+				return nil, fmt.Errorf("YOUTUBE_SXSW_PLAYLISTS: %q is not a year", y)
+			}
+			year, part = n, id
+		}
+		if year == 0 || part == "" {
+			return nil, fmt.Errorf("YOUTUBE_SXSW_PLAYLISTS: write year=playlist")
+		}
+		out[year] = append(out[year], part)
+	}
+	return out, nil
+}
+
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if err := run(log); err != nil {
@@ -84,9 +109,24 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("ENRICH_EVERY: %w", err)
 	}
-	bg := &enrich.Background{Pool: db, Cfg: enrich.Defaults(env("ENRICH_USER_AGENT", "sxsw/"+version), os.Getenv("ENRICH_NETWORK"), log)}
+	ecfg := enrich.Defaults(env("ENRICH_USER_AGENT", "sxsw/"+version), os.Getenv("ENRICH_NETWORK"), log)
+	ecfg.YouTubeKey = strings.TrimSpace(os.Getenv("YOUTUBE_API_KEY"))
+	if ecfg.YouTubeDailyUnits, err = strconv.Atoi(env("YOUTUBE_DAILY_UNITS", "9000")); err != nil {
+		return fmt.Errorf("YOUTUBE_DAILY_UNITS: %w", err)
+	}
+	if ecfg.SXSWPlaylists, err = playlists(os.Getenv("YOUTUBE_SXSW_PLAYLISTS")); err != nil {
+		return err
+	}
+	ytEvery, err := time.ParseDuration(env("YOUTUBE_EVERY", "24h"))
+	if err != nil {
+		return fmt.Errorf("YOUTUBE_EVERY: %w", err)
+	}
+	bg := &enrich.Background{Pool: db, Cfg: ecfg}
 	if every > 0 {
-		go bg.Schedule(ctx, every)
+		go bg.Schedule(ctx, every, "artist-sources", enrich.Sources)
+	}
+	if ytEvery > 0 && ecfg.YouTubeKey != "" {
+		go bg.Schedule(ctx, ytEvery, "youtube", enrich.YouTube)
 	}
 
 	mux, err := newMux(ctx, log, db, config{

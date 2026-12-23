@@ -31,18 +31,20 @@ func fakes(t *testing.T) (*httptest.Server, *httptest.Server) {
 		switch {
 		case strings.Contains(q, "Flaky"):
 			http.Error(w, "busy", 503)
+		case strings.Contains(q, "Shed"):
+			js(w, map[string]any{"error": "busy"}) // 200 with no count: load shedding
 		case r.URL.Path == "/artist" && strings.Contains(q, "Black Nylon"):
-			js(w, map[string]any{"artists": []any{
+			js(w, map[string]any{"count": 2, "artists": []any{
 				map[string]any{"id": "mb-bn", "name": "Black Nylon", "country": "IE", "disambiguation": "Band from Dublin",
 					"tags": []any{map[string]any{"name": "rock", "count": 2}, map[string]any{"name": "alt-rock", "count": 1}}},
 				map[string]any{"id": "mb-bn2", "name": "Black Nylon", "country": "US"},
 			}})
 		case r.URL.Path == "/artist" && strings.Contains(q, "gash"):
-			js(w, map[string]any{"artists": []any{map[string]any{"id": "mb-gash", "name": "Gash", "country": "US", "disambiguation": "Oregon Death Metal"}}})
+			js(w, map[string]any{"count": 1, "artists": []any{map[string]any{"id": "mb-gash", "name": "Gash", "country": "US", "disambiguation": "Oregon Death Metal"}}})
 		case r.URL.Path == "/artist" && strings.Contains(q, "Two Tracks"):
-			js(w, map[string]any{"artists": []any{map[string]any{"id": "mb-tt", "name": "Two Tracks", "country": "GB", "area": map[string]any{"name": "Leeds"}}}})
+			js(w, map[string]any{"count": 1, "artists": []any{map[string]any{"id": "mb-tt", "name": "Two Tracks", "country": "GB", "area": map[string]any{"name": "Leeds"}}}})
 		case r.URL.Path == "/artist":
-			js(w, map[string]any{"artists": []any{}})
+			js(w, map[string]any{"count": 0, "artists": []any{}})
 		case r.URL.Path == "/artist/mb-bn":
 			js(w, map[string]any{"relations": []any{map[string]any{"url": map[string]any{"resource": "https://www.deezer.com/artist/777"}}}})
 		case strings.HasPrefix(r.URL.Path, "/artist/"):
@@ -58,6 +60,8 @@ func fakes(t *testing.T) (*httptest.Server, *httptest.Server) {
 		switch {
 		case r.URL.Path == "/artist/777":
 			js(w, map[string]any{"id": 777, "name": "Black Nylon", "nb_fan": 40})
+		case r.URL.Path == "/artist/777/top":
+			js(w, map[string]any{"data": []any{map[string]any{"title": "Nylon Song"}}})
 		case r.URL.Path == "/artist/55/top":
 			js(w, map[string]any{"data": []any{map[string]any{"title": "Song One (Radio Edit)"}, map[string]any{"title": "song one"}}})
 		case r.URL.Path == "/search/artist" && q == "Two Tracks":
@@ -87,6 +91,8 @@ func TestRun(t *testing.T) {
 		{"gash", "USA", "Eau Claire, WI", "experimental"},
 		{"Two Tracks", "UK", "Leeds, England", "indie"},
 		{"Flaky", "USA", "Austin, TX", "rock"},
+		{"Shed", "USA", "Austin, TX", "rock"},
+		{"Nobody", "USA", "Austin, TX", "rock"},
 		{"Settled", "USA", "Austin, TX", "rock"},
 	} {
 		if _, err := pool.Exec(ctx, `INSERT INTO artists (year, name, country, hometown, genre) VALUES (2027, $1, $2, $3, $4)`, a[0], a[1], a[2], a[3]); err != nil {
@@ -104,7 +110,7 @@ func TestRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sum.Artists != 5 || sum.Errors != 1 || sum.Kept != 2 || sum.Snapshots != 2 {
+	if sum.Artists != 7 || sum.Errors != 2 || sum.Kept != 2 || sum.Snapshots != 2 || sum.TopTracks != 2 {
 		t.Fatalf("summary: %+v", sum)
 	}
 	got := map[string]string{}
@@ -124,13 +130,16 @@ func TestRun(t *testing.T) {
 		"Two Tracks/deezer":        "match tracks 55",           // a top track among the recordings
 		"Settled/musicbrainz":      "match person x-musicbrainz",
 		"Settled/deezer":           "match person x-deezer",
+		"Nobody/musicbrainz":       "not_found  ", // asked twice, empty both times
 	} {
 		if got[k] != want {
 			t.Errorf("%s = %q, want %q", k, got[k], want)
 		}
 	}
-	if _, ok := got["Flaky/musicbrainz"]; ok {
-		t.Error("an outage was written as an answer")
+	for _, n := range []string{"Flaky", "Shed"} {
+		if _, ok := got[n+"/musicbrainz"]; ok {
+			t.Errorf("%s: an outage was written as an answer", n)
+		}
 	}
 	var fans, tags int
 	pool.QueryRow(ctx, `SELECT coalesce(sum(fans), 0) FROM artist_stats WHERE source = 'deezer'`).Scan(&fans)

@@ -8,6 +8,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// What a run does: MusicBrainz and Deezer (identities, tags, fans, top tracks), YouTube
+// (channels and links), or both, YouTube last since it uses the others' answers.
+const (
+	Sources = "musicbrainz_deezer"
+	YouTube = "youtube"
+	All     = "all"
+)
+
 // Background runs enrichment inside the server: on a schedule, and when the
 // start_enrichment tool asks. One run at a time.
 type Background struct {
@@ -17,6 +25,7 @@ type Background struct {
 	mu       sync.Mutex
 	running  bool
 	year     int
+	what     string
 	started  time.Time
 	finished time.Time
 	last     *Summary
@@ -26,6 +35,7 @@ type Background struct {
 type Status struct {
 	Running  bool       `json:"running"`
 	Year     int        `json:"year,omitempty"`
+	What     string     `json:"what,omitempty"`
 	Started  *time.Time `json:"started,omitempty"`
 	Finished *time.Time `json:"finished,omitempty"`
 	Last     *Summary   `json:"last,omitempty"`
@@ -35,7 +45,7 @@ type Status struct {
 func (b *Background) Status() Status {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	s := Status{Running: b.running, Year: b.year, Last: b.last, Error: b.lastErr}
+	s := Status{Running: b.running, Year: b.year, What: b.what, Last: b.last, Error: b.lastErr}
 	if !b.started.IsZero() {
 		t := b.started
 		s.Started = &t
@@ -48,36 +58,45 @@ func (b *Background) Status() Status {
 }
 
 // Start begins a run for year in the background, unless one is running. ctx is the
-// server's lifetime, not a request's.
-func (b *Background) Start(ctx context.Context, year int) bool {
+// server's lifetime, not a request's. what is Sources, YouTube or All.
+func (b *Background) Start(ctx context.Context, year int, what string) bool {
 	b.mu.Lock()
 	if b.running {
 		b.mu.Unlock()
 		return false
 	}
-	b.running, b.year, b.started, b.lastErr = true, year, time.Now(), ""
+	b.running, b.year, b.what, b.started, b.lastErr = true, year, what, time.Now(), ""
 	b.mu.Unlock()
 	go func() {
-		sum, err := Run(ctx, b.Pool, year, b.Cfg)
+		var sum Summary
+		var err error
+		if what != YouTube {
+			sum, err = Run(ctx, b.Pool, year, b.Cfg)
+		}
+		if what != Sources && err == nil {
+			yt, yerr := RunYouTube(ctx, b.Pool, year, b.Cfg)
+			sum.YouTube, err = &yt, yerr
+		}
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		b.running, b.finished, b.last = false, time.Now(), &sum
 		if err != nil {
 			b.lastErr = err.Error()
-			b.Cfg.Log.Warn("enrichment", "year", year, "err", err)
+			b.Cfg.Log.Warn("enrichment", "year", year, "what", what, "err", err)
 		} else {
-			b.Cfg.Log.Info("enrichment", "year", year, "artists", sum.Artists, "errors", sum.Errors)
+			b.Cfg.Log.Info("enrichment", "year", year, "what", what, "artists", sum.Artists, "errors", sum.Errors)
 		}
 	}()
 	return true
 }
 
-// Schedule starts a run for the latest year every interval, the first one interval
-// after the last logged run (so a restart doesn't start one at once).
-func (b *Background) Schedule(ctx context.Context, every time.Duration) {
+// Schedule starts a run of what for the latest year every interval, the first one
+// interval after the last run logged under category (so a restart doesn't start one at
+// once). A run already going (the other schedule, or a tool's) is waited for.
+func (b *Background) Schedule(ctx context.Context, every time.Duration, category, what string) {
 	for {
 		var last time.Time
-		b.Pool.QueryRow(ctx, `SELECT coalesce(max(run_at), 'epoch') FROM refresh_log WHERE category = 'artist-sources'`).Scan(&last)
+		b.Pool.QueryRow(ctx, `SELECT coalesce(max(run_at), 'epoch') FROM refresh_log WHERE category = $1`, category).Scan(&last)
 		wait := time.Until(last.Add(every))
 		if wait < time.Minute {
 			wait = time.Minute
@@ -89,15 +108,26 @@ func (b *Background) Schedule(ctx context.Context, every time.Duration) {
 		}
 		var year int
 		if err := b.Pool.QueryRow(ctx, `SELECT coalesce(max(year), 0) FROM artists`).Scan(&year); err == nil && year > 0 {
-			b.Start(ctx, year)
+			for !b.Start(ctx, year, what) {
+				if !sleep(ctx, time.Minute) {
+					return
+				}
+			}
 		}
 		// wait for it, so the next turn reads its refresh_log row
 		for b.Status().Running {
-			select {
-			case <-ctx.Done():
+			if !sleep(ctx, 10*time.Second) {
 				return
-			case <-time.After(10 * time.Second):
 			}
 		}
+	}
+}
+
+func sleep(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
 	}
 }
