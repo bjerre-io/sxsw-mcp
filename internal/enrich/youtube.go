@@ -166,6 +166,26 @@ func channelIs(channelTitle, artist string) bool {
 	return a != "" && (c == a || strings.TrimSuffix(c, "vevo") == a || strings.TrimSuffix(c, "official") == a)
 }
 
+var titleSep = regexp.MustCompile(`\s+[-–—|/]\s+|\s*\|\s*|:\s+`)
+
+// namesArtist: the title is about the artist, not a song or a guest spot that shares
+// their name: it starts with the name ("Black Nylon - live at …"), or one of its parts
+// is exactly the name ("Studio C Sessions: Amelia's Best Friend"). "Joel Corry x RAYE -
+// Bed in the Live Lounge" and "GoGo Penguin - Bardo (The Biggest Weekend)" are not.
+func namesArtist(title, artist string) bool {
+	name := words(artist)
+	parts := titleSep.Split(title, -1)
+	if first := words(parts[0]); len(first) >= len(name) && hasPhrase(first[:len(name)], name) {
+		return true
+	}
+	for _, p := range parts[1:] {
+		if strings.Join(words(p), " ") == strings.Join(name, " ") {
+			return true
+		}
+	}
+	return false
+}
+
 func isTopic(channelTitle string) bool { return strings.HasSuffix(channelTitle, " - Topic") }
 
 // --- API ---------------------------------------------------------------------------
@@ -528,6 +548,36 @@ func (y *yt) refresh(ctx context.Context, year int) error {
 			return err
 		}
 		y.sum.Refreshed++
+	}
+	// Live links picked under an older rule are checked again by title (no quota):
+	// one that fails is dropped and the artist's live search is done again.
+	lrows, err := y.pool.Query(ctx, `SELECT v.artist_id, v.video_id, coalesce(v.title, ''), a.name FROM artist_videos v
+		JOIN artists a ON a.id = v.artist_id WHERE a.year = $1 AND v.kind = 'live' AND v.how <> 'person' AND NOT v.hidden`, year)
+	if err != nil {
+		return err
+	}
+	type liveRow struct {
+		artist          int64
+		id, title, name string
+	}
+	stored, err := pgx.CollectRows(lrows, func(r pgx.CollectableRow) (liveRow, error) {
+		var l liveRow
+		return l, r.Scan(&l.artist, &l.id, &l.title, &l.name)
+	})
+	if err != nil {
+		return err
+	}
+	for _, l := range stored {
+		if l.title == "" || namesArtist(l.title, l.name) {
+			continue
+		}
+		if _, err := y.pool.Exec(ctx, `DELETE FROM artist_videos WHERE artist_id = $1 AND video_id = $2`, l.artist, l.id); err != nil {
+			return err
+		}
+		if _, err := y.pool.Exec(ctx, `UPDATE youtube_checks SET live_checked = NULL WHERE artist_id = $1`, l.artist); err != nil {
+			return err
+		}
+		y.sum.Dropped++
 	}
 	tag, derr := y.pool.Exec(ctx, `DELETE FROM artist_videos WHERE taken < $1::date - 30 AND how <> 'person' AND NOT hidden`, y.today)
 	if derr != nil {
@@ -966,7 +1016,9 @@ func (y *yt) popular(ctx context.Context, a *ytArtist) error {
 			if len(picks) == 3 {
 				break
 			}
-			if !used[v.ID] && !hasAny(words(v.Title), lyricWords) {
+			// a fill-in names the artist (or is on the Topic channel): not a jam or a vlog
+			if !used[v.ID] && !hasAny(words(v.Title), lyricWords) &&
+				(hasPhrase(words(v.Title), words(a.name)) || isTopic(v.ChannelTitle)) {
 				used[v.ID] = true
 				picks = append(picks, pick{v: v, kind: "popular", rank: len(picks) + 1, how: how})
 			}
@@ -1031,7 +1083,7 @@ func (y *yt) live(ctx context.Context, a *ytArtist) error {
 		own := ownID != "" && v.ChannelID == ownID
 		session := y.sessionChannel(ctx, v)
 		switch {
-		case !hasPhrase(t, name), v.Dur < 120, hasAny(t, notMusic), hasAny(t, lyricWords):
+		case !hasPhrase(t, name), !namesArtist(v.Title, a.name), v.Dur < 120, hasAny(t, notMusic), hasAny(t, lyricWords):
 			continue
 		case !hasAny(t, performance) && !session:
 			continue

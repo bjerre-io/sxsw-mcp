@@ -30,6 +30,30 @@ func TestWordsAndTitles(t *testing.T) {
 	if trackCore("Song One (Radio Edit) - Remastered 2020") != "Song One" || trackCore("Rise feat. Someone") != "Rise" {
 		t.Errorf("trackCore: %q", trackCore("Song One (Radio Edit) - Remastered 2020"))
 	}
+	for title, artist := range map[string]string{
+		"Black Nylon - live at Left of the Dial 2026":     "Black Nylon.",
+		"Studio C Sessions: Amelia’s Best Friend":         "Amelia's Best Friend",
+		"CorMae (Local Live @ KVRX 91.7FM)":               "CorMae",
+		"FAMILY STEREO Live at The Windmill":              "Family Stereo",
+		"Jack Freeman - Slow Dance | Sofar Houston":       "Jack Freeman",
+		"Children Of Zeus - No Love Song | A COLORS SHOW": "Children of Zeus",
+	} {
+		if !namesArtist(title, artist) {
+			t.Errorf("namesArtist(%q, %q) = false", title, artist)
+		}
+	}
+	for title, artist := range map[string]string{
+		"Joel Corry x RAYE - Bed in the Live Lounge":                      "bed",
+		"Sabrina Carpenter - Espresso/Bed Chem (Live at The BRIT Awards)": "bed",
+		"GoGo Penguin - Bardo (The Biggest Weekend)":                      "BARDO",
+		"Chris Smither – In The Bardo (live at The Current)":              "BARDO",
+		"Live Beats Family / Stereo Sushi InsideMe / Mayo 2015":           "Family Stereo",
+		"KILLA KYLEON - MAKE ME FEAT. JACK FREEMAN (LIVE) AT THE HOUSE":   "Jack Freeman",
+	} {
+		if namesArtist(title, artist) {
+			t.Errorf("namesArtist(%q, %q) = true", title, artist)
+		}
+	}
 	if parseDur("PT1H2M3S") != 3723 || parseDur("PT45S") != 45 {
 		t.Error("parseDur")
 	}
@@ -167,7 +191,8 @@ func ytSetup(t *testing.T) (*pgxpool.Pool, *fakeYT, Config) {
 	add(uploads(LG), "lgB", "Song B", LG, "PT3M", 300)
 	add(uploads(LG), "lgShort", "a short", LG, "PT40S", 9000)
 	add(uploads(LG), "lgClive", "Song C (Live at KEXP)", LG, "PT4M", 800)
-	add(uploads(LG), "lgOther", "Other Tune", LG, "PT3M", 50)
+	add(uploads(LG), "lgOther", "Little Grandad - Other Tune", LG, "PT3M", 50)
+	add(uploads(LG), "lgJam", "Jammin' in the shed", LG, "PT4M", 70)
 	// live search for Little Grandad
 	add("", "kexp1", "Little Grandad - Full Performance (Live on KEXP)", KEXP, "PT25M", 1500)
 	add("", "kexp2", "Little Grandad - Song A (Live on KEXP)", KEXP, "PT4M", 900)
@@ -179,7 +204,8 @@ func ytSetup(t *testing.T) (*pgxpool.Pool, *fakeYT, Config) {
 	f.search["channel:Bed"] = []string{BED1, BED2}
 	add("", "bedgig", "Bed - live in Austin", FAN, "PT6M", 400)
 	add("", "bedsofar", "Bed | Sofar Austin", SOFAR, "PT12M", 100)
-	f.search["video:Bed live"] = []string{vid("bedgig"), vid("bedsofar")}
+	add("", "bedsong", "Joel Corry x RAYE - Bed in the Live Lounge", KEXP, "PT4M", 900000)
+	f.search["video:Bed live"] = []string{vid("bedsong"), vid("bedgig"), vid("bedsofar")}
 	// Toast Club: found through the SXSW playlist's uploader
 	add(uploads(TC), "tcRise", "Toast Club - Rise (Official Video)", TC, "PT3M", 700)
 	add("PLsxsw", "tcSxsw", "Toast Club - Rise | SXSW 2027 Showcase", TC, "PT3M30S", 40)
@@ -245,14 +271,18 @@ func TestYouTube(t *testing.T) {
 	}
 	lg := links(t, pool, "Little Grandad")
 	if !eq(lg["popular"], []string{"lgA", "lgB", "lgOther"}) {
-		t.Errorf("popular: %v (want Song A, Song B not its lyric video, then a fill-in; no teaser, short or live)", lg["popular"])
+		t.Errorf("popular: %v (want Song A, Song B not its lyric video, then a fill-in naming the artist; no teaser, short, live or jam)", lg["popular"])
 	}
 	if !eq(lg["live"], []string{"kexp1", "fanlive"}) {
 		t.Errorf("live: %v (want the KEXP session, one per channel, then the gig; no reaction or clip)", lg["live"])
 	}
 	if bed := links(t, pool, "Bed"); !eq(bed["live"], []string{"bedsofar"}) || len(bed["popular"]) != 0 {
-		t.Errorf("Bed: %v (want only the session: the name isn't settled)", bed)
+		t.Errorf("Bed: %v (want only the session: the name isn't settled, and the Live Lounge song isn't theirs)", bed)
 	}
+	// a live link stored under the old rule is checked again and its search redone
+	var bedID int64
+	pool.QueryRow(ctx, `SELECT id FROM artists WHERE name = 'Bed'`).Scan(&bedID)
+	pool.Exec(ctx, `INSERT INTO artist_videos (artist_id, video_id, kind, rank, title, how) VALUES ($1, $2, 'live', 2, 'Joel Corry x RAYE - Bed in the Live Lounge', 'search')`, bedID, vid("bedsong"))
 	tc := links(t, pool, "Toast Club")
 	if !eq(tc["sxsw"], []string{"tcSxsw"}) || !eq(tc["popular"], []string{"tcRise"}) {
 		t.Errorf("Toast Club: %v", tc)
@@ -277,6 +307,9 @@ func TestYouTube(t *testing.T) {
 	lg = links(t, pool, "Little Grandad")
 	if !eq(lg["popular"], []string{"lgB", "lgOther"}) || !eq(lg["live"], []string{"kexp1"}) {
 		t.Errorf("after hide and removal: %v", lg)
+	}
+	if bed := links(t, pool, "Bed"); !eq(bed["live"], []string{"bedsofar"}) {
+		t.Errorf("Bed after the recheck: %v", bed)
 	}
 }
 
