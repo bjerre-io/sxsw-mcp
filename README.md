@@ -215,7 +215,8 @@ groups are enough. Tables: `lists`, `list_items`, `list_positions`, `ratings`, `
   name; what waits for the person by name only. `result` is the decision, else what all
   gave. 409 without a crew.
 - `POST /v1/me/together/waiting` `{year, mode}`: a list of what waits for the person; 201
-  `{id}`, 400 when nothing does.
+  `{id}`, 400 when nothing does. The person has one per year and mode: asking again
+  brings it up to date and back to its first item.
 - `PUT /v1/me/crew/decisions/{kind}/{id}` `{triage, note}`: settles an item (204); nobody's
   rating changes. 409 unless everyone rated it, and not alike. `changed` in a decision: a
   triage is not what it was then. `DELETE` takes it back.

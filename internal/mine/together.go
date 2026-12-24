@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -272,8 +273,13 @@ func Together(ctx context.Context, tx pgx.Tx, sub string, year int, mode string)
 }
 
 // WaitingList makes a list of the items others in the crew rated and the person has
-// not. It stays as it is made: nothing new is offered for it.
+// not, or brings the one they have for this year and mode up to date: what no longer
+// waits goes, what is new comes at the end, and it starts at the first. Nothing new is
+// offered for it in between.
 func WaitingList(ctx context.Context, tx pgx.Tx, sub string, year int, mode string) (int64, error) {
+	if _, err := lockMine(ctx, tx, sub); err != nil { // two taps make one list
+		return 0, err
+	}
 	all, err := Together(ctx, tx, sub, year, mode)
 	if err != nil {
 		return 0, err
@@ -287,7 +293,42 @@ func WaitingList(ctx context.Context, tx pgx.Tx, sub string, year int, mode stri
 	if len(ids) == 0 {
 		return 0, items.Invalid("nothing is waiting for you")
 	}
+	var id int64
+	err = tx.QueryRow(ctx, `SELECT id FROM lists WHERE sub = $1 AND year = $2 AND mode = $3 AND filter @> '{"fixed": true}'
+		ORDER BY id DESC LIMIT 1 FOR UPDATE`, sub, year, mode).Scan(&id)
+	if err == nil {
+		return id, refill(ctx, tx, id, ids)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return 0, err
+	}
 	return insert(ctx, tx, sub, year, mode, "Waiting for me: "+items.Name(year, mode, items.Filter{}), stored{Fixed: true}, ids)
+}
+
+// refill gives a list exactly these items: those it has keep their order, the others
+// follow. Everyone starts again at the first.
+func refill(ctx context.Context, tx pgx.Tx, id int64, ids []int64) error {
+	rows, err := tx.Query(ctx, `SELECT item_id FROM list_items WHERE list_id = $1 ORDER BY rank`, id)
+	if err != nil {
+		return err
+	}
+	had, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return err
+	}
+	now := slices.DeleteFunc(had, func(x int64) bool { return !slices.Contains(ids, x) })
+	for _, x := range ids {
+		if !slices.Contains(now, x) {
+			now = append(now, x)
+		}
+	}
+	for _, sql := range []string{`DELETE FROM list_items WHERE list_id = $1`, `DELETE FROM list_positions WHERE list_id = $1`,
+		`UPDATE lists SET filter = filter - 'removed', updated = now() WHERE id = $1`} {
+		if _, err := tx.Exec(ctx, sql, id); err != nil {
+			return err
+		}
+	}
+	return appendItems(ctx, tx, id, now)
 }
 
 // Settle sets the crew's decision on an item everyone in it has rated, and not alike;

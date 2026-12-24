@@ -148,8 +148,8 @@ func (a *API) together(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// POST /v1/me/together/waiting {year, mode}: a list of what others rated and the person
-// has not. 201 {id}; 400 when nothing waits.
+// POST /v1/me/together/waiting {year, mode}: the person's list of what others rated and
+// they have not, made or brought up to date. 201 {id}; 400 when nothing waits.
 func (a *API) waitingList(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		Year int

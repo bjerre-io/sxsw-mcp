@@ -95,11 +95,38 @@ func TestTogether(t *testing.T) {
 	sees(ann, "waiting Ada Post - -; waiting Bram Punk - -; waiting Cleo Nothing - -; waiting Finn Rock - -")
 
 	// What waits for him, as a list of its own, which is offered nothing more.
-	w := want(200, ben, "GET", fmt.Sprintf("/me/lists/%v", want(201, ben, "POST", "/me/together/waiting", j{"year": 2027, "mode": "music"})["id"]), nil)
+	waiting := func() string {
+		t.Helper()
+		return fmt.Sprintf("/me/lists/%v", want(201, ben, "POST", "/me/together/waiting", j{"year": 2027, "mode": "music"})["id"])
+	}
+	wl := waiting()
+	w := want(200, ben, "GET", wl, nil)
 	if itemNames(w) != "Ada Post,Bram Punk,Cleo Nothing,Finn Rock" || w["name"] != "Waiting for me: Music 2027" || len(w["new"].([]any)) != 0 {
 		t.Fatalf("waiting list: %s", mustJSON(w))
 	}
 	want(400, ann, "POST", "/me/together/waiting", j{"year": 2027, "mode": "music"})
+
+	// Asked again it is the same list, brought up to date: what he rated goes, what is new
+	// comes last, his own order stays, and it starts at the first.
+	x := w["items"].([]any)
+	at := func(i int) any { return x[i].(map[string]any)["id"] }
+	want(204, ben, "PATCH", wl, j{"order": []any{at(3), at(2), at(1), at(0)}, "position": at(1)})
+	want(204, ben, "PATCH", wl, j{"remove": []any{at(2)}, "name": "To do"})
+	rate(ben, "Bram Punk", "skip")
+	rate(ann, "Ezra Blank", "maybe")
+	if again := waiting(); again != wl {
+		t.Fatalf("a second waiting list: %s and %s", wl, again)
+	}
+	w = want(200, ben, "GET", wl, nil)
+	if itemNames(w) != "Finn Rock,Ada Post,Cleo Nothing,Ezra Blank" || w["name"] != "To do" || w["position"] != nil || len(w["new"].([]any)) != 0 {
+		t.Fatalf("waiting list, asked again: %s", mustJSON(w))
+	}
+	want(204, ben, "DELETE", path("ratings", "Bram Punk"), nil)
+	want(204, ann, "DELETE", path("ratings", "Ezra Blank"), nil)
+	want(204, ben, "DELETE", wl, nil)
+	if waiting() == wl {
+		t.Fatal("a deleted list came back")
+	}
 
 	// T-18: rating answers what Ann thinks; then agreed, close, split and waiting.
 	c = rate(ben, "Ada Post", "must")["crew"].(map[string]any)
