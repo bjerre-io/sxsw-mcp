@@ -35,7 +35,7 @@ var searchable = []string{"artists", "speakers", "parties", "films"}
 // artistTables are the per-artist outside-source and sound tables (no year column; key
 // artist_id), described by schema next to the year tables.
 var artistTables = []string{"artist_ids", "artist_stats", "artist_tags", "artist_similar", "artist_top_tracks",
-	"artist_videos", "artist_links", "artist_sound", "artist_sound_tracks", "artist_genre", "tag_style_map", "live_channels"}
+	"artist_videos", "artist_links", "artist_sound", "artist_sound_tracks", "artist_genre", "tag_style_map", "live_channels", "lineup"}
 
 type Tools struct {
 	DB  *pgxpool.Pool
@@ -144,7 +144,7 @@ func (t *Tools) Schema(ctx context.Context, _ *mcp.CallToolRequest, _ SchemaArgs
 		"tables": out,
 		"notes": "The festival tables have year (festival year). Unique keys: artists/venues/prompts/ai_resources (year, name), " +
 			"speakers (year, name, session_title), parties (year, source_key), films (year, title). " +
-			"The artist_* tables hang off artists.id (artist_id); tag_style_map and live_channels are hand-kept lists. " +
+			"The artist_* tables hang off artists.id (artist_id); tag_style_map and live_channels are hand-kept lists; lineup has the acts on each party's bill. " +
 			"Use the query tool for SQL (PostgreSQL, SELECT only).",
 	})
 }

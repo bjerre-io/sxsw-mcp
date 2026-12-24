@@ -27,6 +27,9 @@ Artist insights (design: docver set `sxsw-artist-insights`):
   (identity, MusicBrainz tags, Deezer fan snapshots and top tracks), run in the
   background by the server, also every `ENRICH_EVERY` (default a week), no keys needed;
   and YouTube (below), every `YOUTUBE_EVERY` (default a day). `what` picks one or both.
+- `set_lineup` (write): who plays a party or showcase, the whole bill at once, in the order
+  they play (`lineup`). Names are tied to the year's artists by triggers, case and spacing
+  ignored and nothing guessed; the rest are in the `unmatched_lineup_names` view.
 - `artist_videos` (read), `hide_video` and `add_video` (write): YouTube links per
   artist: SXSW's showcase-playlist pick (`YOUTUBE_SXSW_PLAYLISTS`), up to eight popular
   songs from the artist's channel, up to five live performances, best first (session channels in
@@ -224,6 +227,15 @@ groups are enough. Tables: `lists`, `list_items`, `list_positions`, `ratings`, `
 - `PUT /v1/me/crew/decisions/{kind}/{id}` `{triage, note}`: settles an item (204); nobody's
   rating changes. 409 unless everyone rated it, and not alike. `changed` in a decision: a
   triage is not what it was then. `DELETE` takes it back.
+- `GET /v1/me/showcases?year=&of=me|crew`: `showcases`, the parties with at least two acts on
+  their `lineup`, by night, best first. `standing`: `score` (the mean of the best three acts:
+  must 2, maybe 1, skip 0; null with fewer than two that count), `musts`, `counted` of
+  `acts`. `of=crew` counts what everyone rated, or a decision; acts the person has not rated
+  never count, whatever the others gave (`left_out`). 409 without a crew.
+- `GET /v1/me/showcases/{id}`: one, its `acts` with the person's ratings; `item` is null for an
+  act that is not in SXSW's lineup.
+- `POST /v1/me/showcases/{id}/list` `{what}`: a list of its acts not rated yet (`rest`), or of
+  the maybes and skips on a bill with a must (`again`); 201 `{id}`, 400 when there are none.
 - `GET /v1/me/ratings?year=&kind=`: `ratings` with each item's `name` and `year`.
 
 Routes name their columns: no notes, sources or source keys. Responses are

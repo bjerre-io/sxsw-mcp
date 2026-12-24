@@ -56,6 +56,7 @@ const artistCardSQL = `
 	    GROUP BY b.id, b.name) l),
 	  'videos', (` + videosSQL + `),
 	  'links', (` + linksSQL + `),
+	  'bills', (` + billsSQL + `),
 	  'thumbnail', (SELECT 'https://i.ytimg.com/vi/' || video_id || '/mqdefault.jpg' FROM artist_videos
 	    WHERE artist_id = a.id AND NOT hidden ORDER BY array_position(array['sxsw','popular','live'], kind), rank LIMIT 1))
 	FROM artists a WHERE a.id = $1`
@@ -192,8 +193,12 @@ func (a *API) facets(w http.ResponseWriter, r *http.Request) {
 	byGenre := map[string]*facetGenre{}
 	byStyle := map[[2]string]*facetStyle{}
 	listed := map[string]int{}
-	total, none := 0, 0
+	total, none, showcases := 0, 0, 0
 	err = a.readTx(ctx, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM parties p WHERE year = $1 AND status <> 'cancelled'
+			AND (SELECT count(*) FROM lineup WHERE party_id = p.id) > 1`, y).Scan(&showcases); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `SELECT g.genre, g.style, g.disputed, a.genre
 			FROM artists a LEFT JOIN artist_genre g ON g.artist_id = a.id WHERE a.year = $1`, y)
 		if err != nil {
@@ -279,5 +284,5 @@ func (a *API) facets(w http.ResponseWriter, r *http.Request) {
 		}
 		return ls[i].Genre < ls[j].Genre
 	})
-	writeJSON(w, map[string]any{"year": y, "mode": "music", "items": total, "artists": total, "genres": genres, "listed": ls, "none": none})
+	writeJSON(w, map[string]any{"year": y, "mode": "music", "items": total, "artists": total, "genres": genres, "listed": ls, "none": none, "showcases": showcases})
 }

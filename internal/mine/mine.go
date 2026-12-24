@@ -61,6 +61,9 @@ type stored struct {
 	items.Filter
 	Removed []int64 `json:"removed,omitempty"`
 	Fixed   bool    `json:"fixed,omitempty"`
+	// Showcase the list was made from, and What of it (ShowcaseList).
+	Showcase int64  `json:"showcase,omitempty"`
+	What     string `json:"what,omitempty"`
 }
 
 // open: the lists l that the person $1 can open, their own and their crew's. Changes

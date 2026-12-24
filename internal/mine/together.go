@@ -294,7 +294,7 @@ func WaitingList(ctx context.Context, tx pgx.Tx, sub string, year int, mode stri
 		return 0, items.Invalid("nothing is waiting for you")
 	}
 	var id int64
-	err = tx.QueryRow(ctx, `SELECT id FROM lists WHERE sub = $1 AND year = $2 AND mode = $3 AND filter @> '{"fixed": true}'
+	err = tx.QueryRow(ctx, `SELECT id FROM lists WHERE sub = $1 AND year = $2 AND mode = $3 AND filter @> '{"fixed": true}' AND NOT filter ? 'showcase'
 		ORDER BY id DESC LIMIT 1 FOR UPDATE`, sub, year, mode).Scan(&id)
 	if err == nil {
 		return id, refill(ctx, tx, id, ids)
