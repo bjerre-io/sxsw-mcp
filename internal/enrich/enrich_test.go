@@ -50,7 +50,14 @@ func fakes(t *testing.T) (*httptest.Server, *httptest.Server) {
 		case r.URL.Path == "/artist":
 			js(w, map[string]any{"count": 0, "artists": []any{}})
 		case r.URL.Path == "/artist/mb-bn":
-			js(w, map[string]any{"relations": []any{map[string]any{"url": map[string]any{"resource": "https://www.deezer.com/artist/777"}}}})
+			js(w, map[string]any{"relations": []any{
+				map[string]any{"type": "free streaming", "url": map[string]any{"resource": "https://www.deezer.com/artist/777"}},
+				map[string]any{"type": "free streaming", "ended": true, "url": map[string]any{"resource": "https://open.spotify.com/artist/old"}},
+				map[string]any{"type": "free streaming", "url": map[string]any{"resource": "https://open.spotify.com/artist/new"}},
+				map[string]any{"type": "free streaming", "url": map[string]any{"resource": "https://open.spotify.com/artist/second"}},
+				map[string]any{"type": "bandcamp", "url": map[string]any{"resource": "http://blacknylon.bandcamp.com/"}},
+				map[string]any{"type": "official homepage", "url": map[string]any{"resource": "javascript:alert(1)"}},
+				map[string]any{"type": "discogs", "url": map[string]any{"resource": "https://www.discogs.com/artist/1"}}}})
 		case strings.HasPrefix(r.URL.Path, "/artist/"):
 			js(w, map[string]any{"relations": []any{}})
 		case r.URL.Path == "/recording":
@@ -106,6 +113,8 @@ func TestRun(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// an earlier link of an act that is no match now, and one of an act MusicBrainz won't answer for
+	pool.Exec(ctx, `INSERT INTO artist_links (artist_id, site, url) SELECT id, 'site', 'https://example.org/' FROM artists WHERE name = 'gash'`)
 	pool.Exec(ctx, `INSERT INTO artist_ids (artist_id, source, external_id, match, how)
 		SELECT id, s, 'x-' || s, 'match', 'person' FROM artists, unnest(array['musicbrainz', 'deezer']) s WHERE name = 'Settled'`)
 
@@ -166,6 +175,11 @@ func TestRun(t *testing.T) {
 	pool.QueryRow(ctx, `SELECT count(*) FROM artist_tags WHERE source = 'musicbrainz'`).Scan(&tags)
 	if fans != 52 || tags != 2 {
 		t.Errorf("fans %d (want 40+12), musicbrainz tags %d (want 2)", fans, tags)
+	}
+	var links string
+	pool.QueryRow(ctx, `SELECT string_agg(a.name || ' ' || l.site || ' ' || l.url, ', ' ORDER BY l.site) FROM artist_links l JOIN artists a ON a.id = l.artist_id`).Scan(&links)
+	if links != "Black Nylon. bandcamp https://blacknylon.bandcamp.com/, Black Nylon. spotify https://open.spotify.com/artist/new" {
+		t.Errorf("links: %s", links)
 	}
 	var logged int
 	pool.QueryRow(ctx, `SELECT count(*) FROM refresh_log WHERE category = 'artist-sources'`).Scan(&logged)

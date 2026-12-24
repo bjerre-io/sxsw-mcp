@@ -38,6 +38,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/parties", a.parties)
 	mux.HandleFunc("GET /v1/artists/{id}", a.artist)
 	mux.HandleFunc("GET /v1/artists/{id}/videos", a.artistVideos)
+	mux.HandleFunc("DELETE /v1/artists/{id}/videos/{video}", a.hideVideo)
 	mux.HandleFunc("GET /v1/films/{id}", a.film)
 	mux.HandleFunc("GET /v1/speakers/{id}", a.speaker)
 	mux.HandleFunc("GET /v1/facets", a.facets)

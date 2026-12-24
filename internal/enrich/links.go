@@ -1,0 +1,79 @@
+package enrich
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// mbRel is a link of a MusicBrainz artist to a page elsewhere.
+type mbRel struct {
+	Type  string `json:"type"`
+	Ended bool   `json:"ended"`
+	URL   struct {
+		Resource string `json:"resource"`
+	} `json:"url"`
+}
+
+func (r *runner) relations(ctx context.Context, mbid string) ([]mbRel, error) {
+	var rel struct {
+		Relations []mbRel `json:"relations"`
+	}
+	err := r.get(ctx, fmt.Sprintf("%s/artist/%s?inc=url-rels&fmt=json", r.cfg.MusicBrainz, mbid), true, &rel)
+	return rel.Relations, err
+}
+
+// linkSite: which of the sites worth linking to a relation is, and its https address;
+// "" for the others (databases, lyrics, shops, pages that are gone). YouTube and Deezer
+// are left out: their identities are checked and kept in artist_ids.
+func linkSite(x mbRel) (site, address string) {
+	u, err := url.Parse(x.URL.Resource)
+	if err != nil || x.Ended || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return "", ""
+	}
+	u.Scheme = "https"
+	host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+	switch {
+	case x.Type == "bandcamp" || strings.HasSuffix(host, ".bandcamp.com"):
+		site = "bandcamp"
+	case host == "open.spotify.com":
+		site = "spotify"
+	case host == "music.apple.com":
+		site = "apple"
+	case host == "soundcloud.com":
+		site = "soundcloud"
+	case host == "tidal.com" || host == "listen.tidal.com":
+		site = "tidal"
+	case host == "instagram.com":
+		site = "instagram"
+	case x.Type == "official homepage":
+		site = "site"
+	default:
+		return "", ""
+	}
+	return site, u.String()
+}
+
+// writeLinks replaces an artist's links; the first of a site counts.
+func writeLinks(ctx context.Context, pool *pgxpool.Pool, artistID int64, rels []mbRel, today string) error {
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `DELETE FROM artist_links WHERE artist_id = $1`, artistID); err != nil {
+			return err
+		}
+		for _, x := range rels {
+			site, address := linkSite(x)
+			if site == "" {
+				continue
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO artist_links (artist_id, site, url, taken) VALUES ($1, $2, $3, $4)
+				ON CONFLICT DO NOTHING`, artistID, site, address, today); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}

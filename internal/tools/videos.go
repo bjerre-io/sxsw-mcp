@@ -6,12 +6,13 @@ import (
 	"fmt"
 	"regexp"
 
+	"github.com/bjerre-io/sxsw-mcp/internal/items"
 	"github.com/jackc/pgx/v5"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // YouTube links per artist (docver set sxsw-artist-insights, changes/youtube-links.md):
-// the SXSW playlist's pick, three popular songs, up to two live performances. The run
+// the SXSW playlist's pick, popular songs, live performances. The run
 // finds them; a person can drop a wrong one or add one.
 
 type VideoArgs struct {
@@ -93,12 +94,7 @@ func (t *Tools) HideVideo(ctx context.Context, req *mcp.CallToolRequest, a Video
 		if err != nil {
 			return err
 		}
-		// A hidden row keeps only the id: it is a "never this one" marker, not YouTube data.
-		_, err = tx.Exec(ctx, `
-			INSERT INTO artist_videos (artist_id, video_id, kind, how, hidden) VALUES ($1, $2, 'popular', 'person', true)
-			ON CONFLICT (artist_id, video_id) DO UPDATE SET hidden = true, title = NULL, channel_id = NULL,
-			  channel_title = NULL, published = NULL, duration_s = NULL, views = NULL`, id, vid)
-		return err
+		return items.HideVideo(ctx, tx, id, vid)
 	})
 	if err != nil {
 		return toolError(err)
@@ -140,7 +136,7 @@ func (t *Tools) AddVideo(ctx context.Context, req *mcp.CallToolRequest, a AddVid
 func (t *Tools) registerVideos(s *mcp.Server) {
 	f := false
 	mcp.AddTool(s, &mcp.Tool{Name: "artist_videos", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-		Description: "One artist's YouTube links to listen before deciding: SXSW's own showcase-playlist pick, up to three popular songs and up to two live performances, with title, channel, views, length and why each was picked; and which channel is theirs."}, t.ArtistVideos)
+		Description: "One artist's YouTube links to listen before deciding: SXSW's own showcase-playlist pick, popular songs (up to eight) and live performances (up to five), best first, with title, channel, views, length and why each was picked; and which channel is theirs."}, t.ArtistVideos)
 	mcp.AddTool(s, &mcp.Tool{Name: "hide_video",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &f, IdempotentHint: true, Title: "Drop a wrong YouTube link"},
 		Description: "Drop a YouTube link that is wrong for an artist (another band, not representative). It is never picked again for them; the next run fills the gap. Needs the sxsw-write group."}, t.HideVideo)

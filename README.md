@@ -28,8 +28,8 @@ Artist insights (design: docver set `sxsw-artist-insights`):
   background by the server, also every `ENRICH_EVERY` (default a week), no keys needed;
   and YouTube (below), every `YOUTUBE_EVERY` (default a day). `what` picks one or both.
 - `artist_videos` (read), `hide_video` and `add_video` (write): YouTube links per
-  artist: SXSW's showcase-playlist pick (`YOUTUBE_SXSW_PLAYLISTS`), up to three popular
-  songs from the artist's channel, up to two live performances (session channels in
+  artist: SXSW's showcase-playlist pick (`YOUTUBE_SXSW_PLAYLISTS`), up to eight popular
+  songs from the artist's channel, up to five live performances, best first (session channels in
   `live_channels` first). Needs `YOUTUBE_API_KEY`; the run stops for the day at
   `YOUTUBE_DAILY_UNITS` and carries on in the next. Every run refreshes the stored
   videos, and rows not refreshed for 30 days are dropped (YouTube's storage rule). A
@@ -139,6 +139,8 @@ For the web app (sxsw-web). It's off unless `API_PREFIX` is set (the fleet uses
   start-time order, each with the same day's overlapping parties (an end time before
   the start time counts as past midnight).
 - `GET /v1/artists/{id}/videos`: the artist's YouTube links in the order to show them.
+- `DELETE /v1/artists/{id}/videos/{video}`: drop a wrong one for good, as `hide_video`; 204,
+  403 without `sxsw-write`, 404 when the artist has no such clip.
 - `GET /v1/artists/{id}`: the full card (404 unknown): `id`, `name`, `year`,
   `country`, `hometown`, `genre` (SXSW text), `austin_local`, `showcase` (`date`,
   `venue`), `latest_release` / `upcoming_release` (`title`, `date`, or null),
@@ -148,7 +150,9 @@ For the web app (sxsw-web). It's off unless `API_PREFIX` is set (the fleet uses
   year, either direction: `artist_id`, `name`, `sources`, `weight`), `style` (the
   Discogs genre block as in `artist_sources`, or null), `sound` (as `artist_sound`'s
   `sound`, with `line`; no tracks), `sound_neighbours` (as `artist_sound`'s
-  `neighbours`), `videos` (as `/videos`) and `thumbnail` (the first video's
+  `neighbours`), `videos` (as `/videos`), `links` (`site`, `url`: the act's own pages from
+  MusicBrainz, places to listen first, and its matched YouTube channel and Deezer artist)
+  and `thumbnail` (the first video's
   `i.ytimg.com/vi/{id}/mqdefault.jpg`, or null).
 - `GET /v1/facets?year=&mode=music`: `year`, `mode`, `artists` (the year's count),
   `genres` (artists with an `artist_genre` row: `genre`, `count`, `disputed`,

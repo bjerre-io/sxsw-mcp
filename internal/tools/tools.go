@@ -35,7 +35,7 @@ var searchable = []string{"artists", "speakers", "parties", "films"}
 // artistTables are the per-artist outside-source and sound tables (no year column; key
 // artist_id), described by schema next to the year tables.
 var artistTables = []string{"artist_ids", "artist_stats", "artist_tags", "artist_similar", "artist_top_tracks",
-	"artist_videos", "artist_sound", "artist_sound_tracks", "artist_genre", "tag_style_map", "live_channels"}
+	"artist_videos", "artist_links", "artist_sound", "artist_sound_tracks", "artist_genre", "tag_style_map", "live_channels"}
 
 type Tools struct {
 	DB  *pgxpool.Pool

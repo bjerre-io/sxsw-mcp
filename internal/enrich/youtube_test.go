@@ -196,6 +196,7 @@ func ytSetup(t *testing.T) (*pgxpool.Pool, *fakeYT, Config) {
 	add(uploads(LG), "lgShort", "a short", LG, "PT40S", 9000)
 	add(uploads(LG), "lgClive", "Song C (Live at KEXP)", LG, "PT4M", 800)
 	add(uploads(LG), "lgOther", "Little Grandad - Other Tune", LG, "PT3M", 50)
+	add(uploads(LG), "lgFourth", "Little Grandad - Fourth Tune", LG, "PT3M", 40)
 	add(uploads(LG), "lgJam", "Jammin' in the shed", LG, "PT4M", 70)
 	// live search for Little Grandad
 	add("", "kexp1", "Little Grandad - Full Performance (Live on KEXP)", KEXP, "PT25M", 1500)
@@ -274,8 +275,8 @@ func TestYouTube(t *testing.T) {
 		t.Errorf("searches: %d", f.calls["search"])
 	}
 	lg := links(t, pool, "Little Grandad")
-	if !eq(lg["popular"], []string{"lgA", "lgB", "lgOther"}) {
-		t.Errorf("popular: %v (want Song A, Song B not its lyric video, then a fill-in naming the artist; no teaser, short, live or jam)", lg["popular"])
+	if !eq(lg["popular"], []string{"lgA", "lgB", "lgOther", "lgFourth"}) {
+		t.Errorf("popular: %v (want Song A, Song B not its lyric video, then fill-ins naming the artist, more than the card shows; no teaser, short, live or jam)", lg["popular"])
 	}
 	if !eq(lg["live"], []string{"kexp1", "fanlive"}) {
 		t.Errorf("live: %v (want the KEXP session, one per channel, then the gig; no reaction or clip)", lg["live"])
@@ -311,7 +312,7 @@ func TestYouTube(t *testing.T) {
 		t.Fatal(err)
 	}
 	lg = links(t, pool, "Little Grandad")
-	if !eq(lg["popular"], []string{"lgB", "lgOther"}) || !eq(lg["live"], []string{"kexp1"}) {
+	if !eq(lg["popular"], []string{"lgB", "lgOther", "lgFourth"}) || !eq(lg["live"], []string{"kexp1"}) {
 		t.Errorf("after hide and removal: %v", lg)
 	}
 	if bed := links(t, pool, "Bed"); !eq(bed["live"], []string{"bedsofar"}) {

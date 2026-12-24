@@ -1,14 +1,17 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"sort"
 	"strconv"
 
+	"github.com/bjerre-io/sxsw-mcp/internal/auth"
 	"github.com/bjerre-io/sxsw-mcp/internal/genre"
 	"github.com/bjerre-io/sxsw-mcp/internal/items"
+	"github.com/bjerre-io/sxsw-mcp/internal/mine"
 	"github.com/bjerre-io/sxsw-mcp/internal/sound"
 	"github.com/jackc/pgx/v5"
 )
@@ -52,9 +55,45 @@ const artistCardSQL = `
 	    WHERE s.source IN ('lastfm', 'deezer', 'review')
 	    GROUP BY b.id, b.name) l),
 	  'videos', (` + videosSQL + `),
+	  'links', (` + linksSQL + `),
 	  'thumbnail', (SELECT 'https://i.ytimg.com/vi/' || video_id || '/mqdefault.jpg' FROM artist_videos
 	    WHERE artist_id = a.id AND NOT hidden ORDER BY array_position(array['sxsw','popular','live'], kind), rank LIMIT 1))
 	FROM artists a WHERE a.id = $1`
+
+// linksSQL: where else artist $1 can be heard, places to listen first: its own pages, and
+// the Deezer artist and YouTube channel that are surely theirs.
+const linksSQL = `
+	SELECT coalesce(jsonb_agg(jsonb_build_object('site', site, 'url', url)
+	  ORDER BY array_position(array['bandcamp','spotify','apple','soundcloud','youtube','deezer','tidal','site','instagram'], site)), '[]')
+	FROM (SELECT site, url FROM artist_links WHERE artist_id = $1
+	  UNION ALL SELECT source, CASE source WHEN 'youtube' THEN 'https://www.youtube.com/channel/' ELSE 'https://www.deezer.com/artist/' END || external_id
+	  FROM artist_ids WHERE artist_id = $1 AND match = 'match' AND source IN ('youtube', 'deezer') AND external_id ~ '^[A-Za-z0-9_-]+$') l`
+
+// DELETE /v1/artists/{id}/videos/{video}: drop a wrong clip for good (sxsw-write).
+func (a *API) hideVideo(w http.ResponseWriter, r *http.Request) {
+	who := auth.FromContext(r.Context())
+	if who == nil || !who.CanWrite {
+		writeErr(w, http.StatusForbidden, "forbidden", "dropping a clip needs the group sxsw-write")
+		return
+	}
+	n, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	video := r.PathValue("video")
+	if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, _ string) error {
+		var there bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM artist_videos WHERE artist_id = $1 AND video_id = $2)`, n, video).Scan(&there); err != nil {
+			return err
+		}
+		if !there {
+			return mine.ErrNotFound
+		}
+		return items.HideVideo(ctx, tx, n, video)
+	}) {
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
 
 // GET /v1/artists/{id}: the full card for sxsw-web. Besides artistCardSQL: style
 // (the Discogs genre/style block), sound (features and sound line, no tracks) and

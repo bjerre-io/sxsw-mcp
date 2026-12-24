@@ -353,26 +353,14 @@ type dzArtist struct {
 }
 
 // deezer finds the artist's Deezer entry; fans is set for a match.
-func (r *runner) deezer(ctx context.Context, a artist, mbid string) (identity, int, error) {
-	if mbid != "" {
-		var rel struct {
-			Relations []struct {
-				URL struct {
-					Resource string `json:"resource"`
-				} `json:"url"`
-			} `json:"relations"`
-		}
-		if err := r.get(ctx, fmt.Sprintf("%s/artist/%s?inc=url-rels&fmt=json", r.cfg.MusicBrainz, mbid), true, &rel); err != nil {
-			return identity{}, 0, err
-		}
-		for _, x := range rel.Relations {
-			if m := deezerLink.FindStringSubmatch(x.URL.Resource); m != nil {
-				var d dzArtist
-				if err := r.get(ctx, fmt.Sprintf("%s/artist/%s", r.cfg.Deezer, m[1]), false, &d); err != nil {
-					return identity{}, 0, err
-				}
-				return identity{"match", m[1], d.Name, "mb-link", ""}, d.NbFan, nil
+func (r *runner) deezer(ctx context.Context, a artist, mbid string, rels []mbRel) (identity, int, error) {
+	for _, x := range rels {
+		if m := deezerLink.FindStringSubmatch(x.URL.Resource); m != nil {
+			var d dzArtist
+			if err := r.get(ctx, fmt.Sprintf("%s/artist/%s", r.cfg.Deezer, m[1]), false, &d); err != nil {
+				return identity{}, 0, err
 			}
+			return identity{"match", m[1], d.Name, "mb-link", ""}, d.NbFan, nil
 		}
 	}
 	var s struct {
@@ -546,11 +534,23 @@ func Run(ctx context.Context, pool *pgxpool.Pool, year int, cfg Config) (Summary
 				}
 			}
 		}
+		var rels []mbRel // none without a match: links are only the act's own
+		if mbid != "" {
+			var err error
+			if rels, err = r.relations(ctx, mbid); err != nil {
+				log.Warn("musicbrainz links", "err", err)
+				sum.Errors++
+				continue
+			}
+		}
+		if err := writeLinks(ctx, pool, a.id, rels, today); err != nil {
+			return sum, err
+		}
 		if a.dzPerson {
 			sum.Kept++
 			continue
 		}
-		id, fans, err := r.deezer(ctx, a, mbid)
+		id, fans, err := r.deezer(ctx, a, mbid, rels)
 		if err != nil {
 			log.Warn("deezer", "err", err)
 			sum.Errors++

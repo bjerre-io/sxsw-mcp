@@ -937,6 +937,13 @@ func (y *yt) channel(ctx context.Context, a *ytArtist) error {
 	return err
 }
 
+// How many clips an artist keeps, best first. The card shows the first three songs and
+// two live ones; the rest is for listening deeper (docver sxsw-web, changes/listen-deeper.md).
+const (
+	maxSongs = 8
+	maxLive  = 5
+)
+
 // usable: a video worth linking as a song: 1-15 minutes, not a teaser, reaction, interview.
 func usable(v ytVideo) bool {
 	t := words(v.Title)
@@ -1004,7 +1011,7 @@ func (y *yt) popular(ctx context.Context, a *ytArtist) error {
 	var picks []pick
 	used := map[string]bool{}
 	for _, t := range a.tracks {
-		if len(picks) == 3 {
+		if len(picks) == maxSongs {
 			break
 		}
 		tw := words(trackCore(t))
@@ -1018,7 +1025,7 @@ func (y *yt) popular(ctx context.Context, a *ytArtist) error {
 	}
 	if how == "channel" {
 		for _, v := range cands {
-			if len(picks) == 3 {
+			if len(picks) == maxSongs {
 				break
 			}
 			// a fill-in names the artist (or is on the Topic channel): not a jam or a vlog
@@ -1108,7 +1115,7 @@ func (y *yt) live(ctx context.Context, a *ytArtist) error {
 	var picks []pick
 	perChannel := map[string]bool{}
 	for _, c := range cands {
-		if len(picks) == 2 {
+		if len(picks) == maxLive {
 			break
 		}
 		if c.v.ChannelID != ownID && perChannel[c.v.ChannelID] {

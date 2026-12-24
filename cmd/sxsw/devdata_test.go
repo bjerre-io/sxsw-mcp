@@ -49,6 +49,11 @@ INSERT INTO artist_videos (artist_id, video_id, kind, rank, title, how) SELECT i
  (VALUES ('sxswAAAAAAA', 'sxsw', 1, 'Showcase film'), ('popAAAAAAA1', 'popular', 1, 'Night Buses'), ('popAAAAAAA2', 'popular', 2, 'Last Stop'), ('liveAAAAAAA', 'live', 1, 'Live in session')) x (v, k, r, t)
  WHERE name = 'Amber Transit';
 INSERT INTO artist_videos (artist_id, video_id, kind, rank, title, how) SELECT id, 'liveBBBBBBB', 'live', 1, 'Radio session', 'person' FROM artists WHERE name = 'Broken Lanterns';
+INSERT INTO artist_videos (artist_id, video_id, kind, rank, title, how) SELECT id, rpad(k, 10, 'K') || r, CASE k WHEN 'song' THEN 'popular' ELSE k END, r, initcap(k) || ' number ' || r, 'person'
+ FROM artists, (VALUES ('song', 5), ('live', 3)) v (k, n), generate_series(1, n) r WHERE name = 'Kite Republic';
+INSERT INTO artist_links (artist_id, site, url) SELECT id, s, u FROM artists,
+ (VALUES ('bandcamp', 'https://kite.example/'), ('spotify', 'https://open.spotify.com/artist/kite')) v (s, u) WHERE name = 'Kite Republic';
+INSERT INTO artist_similar (artist_id, source, other_name, weight) SELECT id, 'lastfm', x, 0.7 FROM artists, (VALUES ('Cobalt Choir'), ('Glass Orchard')) v (x) WHERE name = 'Kite Republic';
 INSERT INTO films (year, title, directors, festival_section, premiere_status, theater_release_date) VALUES
  (2027, 'Paper Moons', 'R. Example', 'Narrative Spotlight', 'World Premiere', 'autumn 2027'),
  (2027, 'Tin Rivers', 'S. Example', 'Documentary Feature', NULL, NULL);
