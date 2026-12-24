@@ -37,6 +37,8 @@ func TestWordsAndTitles(t *testing.T) {
 		"FAMILY STEREO Live at The Windmill":              "Family Stereo",
 		"Jack Freeman - Slow Dance | Sofar Houston":       "Jack Freeman",
 		"Children Of Zeus - No Love Song | A COLORS SHOW": "Children of Zeus",
+		"Next Door Sessions: Toast Club":                  "Toast Club",
+		"Shaking Hand (Live from Low Four Studio)":        "Shaking Hand",
 	} {
 		if !namesArtist(title, artist) {
 			t.Errorf("namesArtist(%q, %q) = false", title, artist)
@@ -49,6 +51,8 @@ func TestWordsAndTitles(t *testing.T) {
 		"Chris Smither – In The Bardo (live at The Current)":              "BARDO",
 		"Live Beats Family / Stereo Sushi InsideMe / Mayo 2015":           "Family Stereo",
 		"KILLA KYLEON - MAKE ME FEAT. JACK FREEMAN (LIVE) AT THE HOUSE":   "Jack Freeman",
+		"Arlie - Water Damage | Sofar NYC":                                "Water Damage",
+		"Shaking Hand by Women Live at The Crepe Place Santa Cruz":        "Shaking Hand",
 	} {
 		if namesArtist(title, artist) {
 			t.Errorf("namesArtist(%q, %q) = true", title, artist)
@@ -283,6 +287,8 @@ func TestYouTube(t *testing.T) {
 	var bedID int64
 	pool.QueryRow(ctx, `SELECT id FROM artists WHERE name = 'Bed'`).Scan(&bedID)
 	pool.Exec(ctx, `INSERT INTO artist_videos (artist_id, video_id, kind, rank, title, how) VALUES ($1, $2, 'live', 2, 'Joel Corry x RAYE - Bed in the Live Lounge', 'search')`, bedID, vid("bedsong"))
+	// and so is one that is talk, not music
+	pool.Exec(ctx, `INSERT INTO artist_videos (artist_id, video_id, kind, rank, title, how) VALUES ($1, $2, 'live', 3, 'Bed unpacks the live shows that move them', 'search')`, bedID, vid("bedtalk"))
 	tc := links(t, pool, "Toast Club")
 	if !eq(tc["sxsw"], []string{"tcSxsw"}) || !eq(tc["popular"], []string{"tcRise"}) {
 		t.Errorf("Toast Club: %v", tc)

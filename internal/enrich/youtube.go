@@ -136,7 +136,8 @@ var (
 		"concierto", "tiny desk", "in studio", "live at", "live from", "kexp", "audiotree", "colors show", "sofar")
 	notMusic = phrases("reaction", "reacts", "reacting", "interview", "karaoke", "tutorial", "lesson", "how to play",
 		"slowed", "sped up", "8d", "nightcore", "shorts", "teaser", "trailer", "snippet", "behind the scenes",
-		"unboxing", "review", "podcast", "documentary", "episode")
+		"unboxing", "review", "podcast", "documentary", "episode", "unpacks", "talks about", "in conversation",
+		"walkthrough")
 	lyricWords  = phrases("lyric", "lyrics", "letra", "lyric video")
 	coverWords  = phrases("cover")
 	channelJunk = map[string]bool{"topic": true, "vevo": true, "official": true, "oficial": true, "music": true,
@@ -169,14 +170,18 @@ func channelIs(channelTitle, artist string) bool {
 var titleSep = regexp.MustCompile(`\s+[-–—|/]\s+|\s*\|\s*|:\s+`)
 
 // namesArtist: the title is about the artist, not a song or a guest spot that shares
-// their name: it starts with the name ("Black Nylon - live at …"), or one of its parts
-// is exactly the name ("Studio C Sessions: Amelia's Best Friend"). "Joel Corry x RAYE -
-// Bed in the Live Lounge" and "GoGo Penguin - Bardo (The Biggest Weekend)" are not.
+// their name: it starts with the name ("Black Nylon - live at …") that is not a song "by"
+// another act ("Shaking Hand by Women Live at …"), or it starts with a session's name and
+// a later part is exactly the artist's ("Studio C Sessions: Amelia's Best Friend"). "Joel
+// Corry x RAYE - Bed in the Live Lounge", "GoGo Penguin - Bardo (The Biggest Weekend)" and
+// "Arlie - Water Damage | Sofar NYC" are not.
 func namesArtist(title, artist string) bool {
 	name := words(artist)
 	parts := titleSep.Split(title, -1)
 	if first := words(parts[0]); len(first) >= len(name) && hasPhrase(first[:len(name)], name) {
-		return true
+		return len(first) == len(name) || first[len(name)] != "by"
+	} else if !hasAny(first, performance) {
+		return false
 	}
 	for _, p := range parts[1:] {
 		if strings.Join(words(p), " ") == strings.Join(name, " ") {
@@ -568,7 +573,7 @@ func (y *yt) refresh(ctx context.Context, year int) error {
 		return err
 	}
 	for _, l := range stored {
-		if l.title == "" || namesArtist(l.title, l.name) {
+		if l.title == "" || namesArtist(l.title, l.name) && !hasAny(words(l.title), notMusic) {
 			continue
 		}
 		if _, err := y.pool.Exec(ctx, `DELETE FROM artist_videos WHERE artist_id = $1 AND video_id = $2`, l.artist, l.id); err != nil {
