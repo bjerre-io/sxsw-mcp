@@ -31,8 +31,8 @@ import (
 //
 //	{"api": "http://127.0.0.1:…/sxsw/api", "issuer": "http://127.0.0.1:…/", "control": "http://127.0.0.1:…"}
 //
-// control: POST /reset forgets all lists, ratings and added acts; POST
-// /announce?name=… adds an act to 2027.
+// control: POST /reset?who=<n> forgets what the people with that number did; POST
+// /announce?name=… adds a dream pop act to 2025.
 func TestDevServer(t *testing.T) {
 	out := os.Getenv("SXSW_DEVSERVER")
 	if out == "" {
@@ -70,10 +70,10 @@ func TestDevServer(t *testing.T) {
 		}
 	}
 	control.HandleFunc("POST /reset", func(w http.ResponseWriter, r *http.Request) {
-		exec(w, r, `WITH a AS (DELETE FROM lists), b AS (DELETE FROM ratings) DELETE FROM artists WHERE source = 'announced'`)
+		exec(w, r, `WITH a AS (DELETE FROM lists WHERE sub LIKE '%-' || $1) DELETE FROM ratings WHERE sub LIKE '%-' || $1`, r.FormValue("who"))
 	})
 	control.HandleFunc("POST /announce", func(w http.ResponseWriter, r *http.Request) {
-		exec(w, r, `INSERT INTO artists (year, name, genre, source) VALUES (2027, $1, 'Dream Pop', 'announced')`, r.FormValue("name"))
+		exec(w, r, `INSERT INTO artists (year, name, genre, source) VALUES (2025, $1, 'Dream Pop', 'announced')`, r.FormValue("name"))
 	})
 	ctl := httptest.NewServer(control)
 	defer ctl.Close()
@@ -87,23 +87,26 @@ func TestDevServer(t *testing.T) {
 	<-ctx.Done()
 }
 
-// The people of the stand-in issuer. Kim's tokens run out at once, so that every
+// The people of the stand-in issuer, each of them workers times ("Ann 0", "Ann 1", …),
+// so that tests running side by side don't see each other's lists and ratings. Kim's tokens run out at once, so that every
 // request has to refresh them; Olga isn't in the group.
+const workers = 6
+
 var people = map[string]struct {
 	name   string
 	groups []string
 	life   time.Duration
 }{
-	"ann":  {"Ann Example", []string{"sxsw", "sxsw-write"}, 15 * time.Minute},
-	"ben":  {"Ben Example", []string{"sxsw"}, 15 * time.Minute},
-	"kim":  {"Kim Example", []string{"sxsw"}, 30 * time.Second},
-	"olga": {"Olga Example", []string{"other"}, 15 * time.Minute},
+	"ann":  {"Ann", []string{"sxsw", "sxsw-write"}, 15 * time.Minute},
+	"ben":  {"Ben", []string{"sxsw"}, 15 * time.Minute},
+	"kim":  {"Kim", []string{"sxsw"}, 30 * time.Second},
+	"olga": {"Olga", []string{"other"}, 15 * time.Minute},
 }
 
 // devIssuer speaks enough OpenID Connect for the app: discovery, a sign-in page with a
-// link per person, the token endpoint (code with PKCE, refresh) and the keys.
+// link to each of the people, the token endpoint (code with PKCE, refresh) and the keys.
 func devIssuer(t *testing.T) *httptest.Server {
-	type grant struct{ person, nonce, challenge string }
+	type grant struct{ person, who, nonce, challenge string }
 	var mu sync.Mutex
 	codes, refresh := map[string]grant{}, map[string]grant{}
 	n := 0
@@ -132,12 +135,16 @@ func devIssuer(t *testing.T) *httptest.Server {
 		mu.Lock()
 		defer mu.Unlock()
 		for _, p := range []string{"ann", "ben", "kim", "olga"} {
-			n++
-			code := fmt.Sprintf("code-%d", n)
-			codes[code] = grant{p, q.Get("nonce"), q.Get("code_challenge")}
-			b := *back
-			b.RawQuery = url.Values{"code": {code}, "state": {q.Get("state")}}.Encode()
-			fmt.Fprintf(w, "<p><a href=%q>%s</a></p>", strings.ReplaceAll(b.String(), "&", "&amp;"), people[p].name)
+			io.WriteString(w, "<p>")
+			for i := range workers {
+				n++
+				code, who := fmt.Sprintf("code-%d", n), fmt.Sprint(i)
+				codes[code] = grant{p, who, q.Get("nonce"), q.Get("code_challenge")}
+				b := *back
+				b.RawQuery = url.Values{"code": {code}, "state": {q.Get("state")}}.Encode()
+				fmt.Fprintf(w, "<a href=%q>%s %s</a> ", strings.ReplaceAll(b.String(), "&", "&amp;"), people[p].name, who)
+			}
+			io.WriteString(w, "</p>")
 		}
 	})
 	mux.HandleFunc("GET /logout", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "signed out") })
@@ -161,8 +168,8 @@ func devIssuer(t *testing.T) *httptest.Server {
 		p := people[g.person]
 		now := time.Now()
 		sign := func(typ string, exp time.Time) string {
-			c := jwt.MapClaims{"iss": srv.URL + "/", "aud": "sxsw-web", "azp": "sxsw-web", "sub": g.person, "typ": typ,
-				"email": g.person + "@example.com", "name": p.name, "groups": p.groups, "iat": now.Unix(), "exp": exp.Unix()}
+			c := jwt.MapClaims{"iss": srv.URL + "/", "aud": "sxsw-web", "azp": "sxsw-web", "sub": g.person + "-" + g.who, "typ": typ,
+				"email": g.person + g.who + "@example.com", "name": p.name + " " + g.who, "groups": p.groups, "iat": now.Unix(), "exp": exp.Unix()}
 			if g.nonce != "" {
 				c["nonce"] = g.nonce
 			}

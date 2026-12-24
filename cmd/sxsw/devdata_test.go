@@ -17,7 +17,7 @@ func rsaJWK(k *rsa.PublicKey, kid string) map[string]string {
 }
 
 // devData: made-up acts, films and speakers for the web app: fourteen acts of 2027 of
-// which some have videos, a Discogs style, figures or nothing at all.
+// which some have videos, a Discogs style, figures or nothing at all. 2025 is for new matches.
 const devData = `
 INSERT INTO artists (year, name, hometown, country, genre, showcase_date, showcase_venue, latest_release, latest_release_date, upcoming_release, upcoming_release_date) VALUES
  (2027, 'Amber Transit', 'Cork', 'Ireland', 'Punk', '2027-03-13', 'Hall B', 'Night Buses', '2026', 'Day Return', 'spring'),
@@ -34,6 +34,8 @@ INSERT INTO artists (year, name, hometown, country, genre, showcase_date, showca
  (2027, 'Low Tide Union', 'Halifax', 'Canada', 'Folk', NULL, NULL, NULL, NULL, NULL, NULL),
  (2027, 'Moth Assembly', 'Austin, TX', 'US', NULL, NULL, NULL, NULL, NULL, NULL, NULL),
  (2027, 'Nine Quiet Engines and the Extraordinarily Long Band Name Orchestra', 'Reykjavik', 'Iceland', 'Ambient', NULL, NULL, NULL, NULL, NULL, NULL),
+ (2025, 'Pale Harbour', NULL, 'UK', 'Dream Pop', NULL, NULL, NULL, NULL, NULL, NULL),
+ (2025, 'Quiet Ferry', NULL, 'UK', 'Dream Pop', NULL, NULL, NULL, NULL, NULL, NULL),
  (2026, 'Old Weather', 'Austin, TX', 'US', 'Folk', NULL, NULL, NULL, NULL, NULL, NULL);
 INSERT INTO artist_genre (artist_id, genre, style, source, confidence, candidates)
  SELECT id, 'Rock', CASE WHEN name <> 'Cobalt Choir' THEN 'Post-Punk' END, 'vote', 0.8, '[]' FROM artists WHERE name IN ('Amber Transit', 'Broken Lanterns', 'Cobalt Choir');
