@@ -269,7 +269,7 @@ func TestArtistCardAndFacets(t *testing.T) {
 	if got := mustJSON(m["listed"]); got != `[{"count":2,"genre":"indie rock"},{"count":1,"genre":"post-punk"},{"count":1,"genre":"punk"},{"count":1,"genre":"shoegaze"}]` {
 		t.Fatalf("listed: %s", got)
 	}
-	if code, _, m := get(t, srv, "/sxsw/api/v1/facets?year=2027&mode=films", tok); code != 400 || !strings.Contains(m["error_description"].(string), "not yet") {
+	if code, _, m := get(t, srv, "/sxsw/api/v1/facets?year=2027&mode=parties", tok); code != 400 || !strings.Contains(m["error_description"].(string), "want music, films or speakers") {
 		t.Fatalf("films: %d %v", code, m)
 	}
 	if code, _, _ := get(t, srv, "/sxsw/api/v1/facets?mode=music", tok); code != 400 {

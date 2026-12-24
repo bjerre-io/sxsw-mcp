@@ -153,7 +153,17 @@ For the web app (sxsw-web). It's off unless `API_PREFIX` is set (the fleet uses
   `no_style` (genre only), `styles`: `style`, `count`, `disputed`), `listed` (the
   others by their SXSW genre text split on "/" and ",", lower case: `genre`, `count`;
   an artist counts under each part) and `none` (neither). Biggest first, then by name.
-  `mode` defaults to music; films and speakers answer 400 "not yet".
+  `mode` defaults to music. For `films` (by festival section) and `speakers` (by track,
+  else session type): `year`, `mode`, `items`, `genres` (`genre`, `count`) and `none`.
+  Every mode has `items`, the year's count.
+- `GET /v1/items?year=&mode=&genre=&style=&listed=1&none=1&q=`: the items a facet leads
+  to, narrowed by a keyword: `items` (`id`, `name`, `genre` to show, `detail` (hometown,
+  directors or role), `country`, `thumbnail`, `rating`: the person's own, or null), and
+  `name`, what a list made from it is called. `genre` is a facet's value (with `listed=1`
+  one of `listed`), `style` a Discogs style within it, `none=1` the items without a
+  genre. `q` matches the words of the item (and an artist's tags) or part of its name.
+  Unrated first, then by Last.fm listeners, then by name.
+- `GET /v1/films/{id}` and `GET /v1/speakers/{id}`: the tracker's facts for one.
 
 Routes name their columns: no notes, sources or source keys. Responses are
 `Cache-Control: private, max-age=60`.

@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/bjerre-io/sxsw-mcp/internal/genre"
+	"github.com/bjerre-io/sxsw-mcp/internal/items"
 	"github.com/bjerre-io/sxsw-mcp/internal/sound"
 	"github.com/jackc/pgx/v5"
 )
@@ -123,23 +124,32 @@ type facetListed struct {
 // no_style counts those with a genre only; disputed those whose tags and sound
 // disagree). The others fall back to the SXSW genre text split into parts
 // (genre.TextParts: lower case, split on "/" and ","), under listed; one artist can
-// count under several parts. none: artists with neither. Biggest first. Only mode
-// music for now.
+// count under several parts. none: artists with neither. Biggest first. Films
+// (festival section) and speakers (track, else session type) have one flat level:
+// items.Facets.
 func (a *API) facets(w http.ResponseWriter, r *http.Request) {
 	y, err := year(r)
 	if !params(w, err) {
 		return
 	}
-	switch r.URL.Query().Get("mode") {
+	ctx := r.Context()
+	switch mode := r.URL.Query().Get("mode"); mode {
 	case "", "music":
 	case "films", "speakers":
-		writeErr(w, http.StatusBadRequest, "invalid_request", "mode: not yet (films and speakers come with sxsw-web)")
+		var body json.RawMessage
+		if err := a.readTx(ctx, func(tx pgx.Tx) (err error) {
+			body, err = items.Facets(ctx, tx, y, mode)
+			return err
+		}); err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		writeJSON(w, body)
 		return
 	default:
-		writeErr(w, http.StatusBadRequest, "invalid_request", "mode: want music")
+		writeErr(w, http.StatusBadRequest, "invalid_request", "mode: want music, films or speakers")
 		return
 	}
-	ctx := r.Context()
 	byGenre := map[string]*facetGenre{}
 	byStyle := map[[2]string]*facetStyle{}
 	listed := map[string]int{}
@@ -230,5 +240,5 @@ func (a *API) facets(w http.ResponseWriter, r *http.Request) {
 		}
 		return ls[i].Genre < ls[j].Genre
 	})
-	writeJSON(w, map[string]any{"year": y, "mode": "music", "artists": total, "genres": genres, "listed": ls, "none": none})
+	writeJSON(w, map[string]any{"year": y, "mode": "music", "items": total, "artists": total, "genres": genres, "listed": ls, "none": none})
 }
