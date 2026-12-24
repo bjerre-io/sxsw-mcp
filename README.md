@@ -183,6 +183,7 @@ groups are enough. Tables: `lists`, `list_items`, `list_positions`, `ratings`.
   (an id), applied in that order, all or nothing; 204. 409 when `order` or `position`
   doesn't fit the list (it was changed on another device: read it again). A place on a
   removed item moves to the next one.
+- `DELETE /v1/me/lists/{id}`: the list is gone (204); the ratings of its items stay.
 - `PUT /v1/me/ratings/{kind}/{id}` `{triage, stars, note}`: the whole rating (`kind`
   artist, film or speaker; `triage` must, maybe or skip; `stars` 1-5 and `note`
   optional). `DELETE` clears it (204).

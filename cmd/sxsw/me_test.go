@@ -176,6 +176,20 @@ func TestMyLists(t *testing.T) {
 	for _, bad := range []any{j{}, j{"sub": "u2"}, j{"name": " "}, j{"order": "x"}} {
 		want(400, me, "PATCH", list, bad)
 	}
+	// Deleting: only one's own, for good, and the ratings stay.
+	want(404, other, "DELETE", list, nil)
+	want(200, me, "GET", list, nil)
+	want(204, me, "DELETE", list, nil)
+	want(404, me, "GET", list, nil)
+	want(404, me, "DELETE", list, nil)
+	want(400, me, "DELETE", "/me/lists/x", nil)
+	if ls := want(200, me, "GET", "/me/lists", nil)["lists"].([]any); len(ls) != 1 || ls[0].(map[string]any)["id"] != second["id"] {
+		t.Errorf("lists after deleting one: %v", ls)
+	}
+	if rs := want(200, me, "GET", "/me/ratings", nil)["ratings"].([]any); len(rs) == 0 {
+		t.Error("the ratings went with the list")
+	}
+
 	want(401, "", "GET", "/me/lists", nil)
 	want(401, token(t, nil, key), "GET", "/me/lists", nil) // T-1: a token from another client
 	if code, _ := send(t, srv, "GET", "/me/lists", webToken(t, jwt.MapClaims{"groups": []string{"other"}}), nil); code != 403 {

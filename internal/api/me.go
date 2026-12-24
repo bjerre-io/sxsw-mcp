@@ -133,6 +133,19 @@ func (a *API) changeList(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// DELETE /v1/me/lists/{id}: the list is gone for good; the ratings stay. 204.
+func (a *API) deleteList(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) error {
+		return mine.Delete(ctx, tx, sub, id)
+	}) {
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
 // PUT /v1/me/ratings/{kind}/{id} {triage, stars, note}: the whole rating; stars and
 // note are optional, and left out they are cleared. Answers the rating.
 func (a *API) rate(w http.ResponseWriter, r *http.Request) {

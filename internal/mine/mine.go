@@ -286,6 +286,16 @@ func Update(ctx context.Context, tx pgx.Tx, sub string, id int64, c Change) erro
 	return nil
 }
 
+// Delete removes one of the person's lists with its items and places. Ratings belong to
+// the items, not to a list, and stay.
+func Delete(ctx context.Context, tx pgx.Tx, sub string, id int64) error {
+	tag, err := tx.Exec(ctx, `DELETE FROM lists WHERE id = $1 AND sub = $2`, id, sub)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
 // movePositions moves the places that were on a removed item to the next item that is
 // still there, else the one before; with nothing left there is no place.
 func movePositions(ctx context.Context, tx pgx.Tx, list int64, before, now []int64) error {
