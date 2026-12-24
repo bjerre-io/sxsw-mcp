@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ func TestNorm(t *testing.T) {
 // fake MusicBrainz and Deezer, with the cases the 2026-12-22 trial met.
 func fakes(t *testing.T) (*httptest.Server, *httptest.Server) {
 	js := func(w http.ResponseWriter, v any) { json.NewEncoder(w).Encode(v) }
+	var late, links atomic.Int32
 	mb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query().Get("query")
 		switch {
@@ -33,6 +35,8 @@ func fakes(t *testing.T) (*httptest.Server, *httptest.Server) {
 			http.Error(w, "busy", 503)
 		case strings.Contains(q, "Shed"):
 			js(w, map[string]any{"error": "busy"}) // 200 with no count: load shedding
+		case r.URL.Path == "/artist" && strings.Contains(q, "Late Answer") && late.Add(1) <= 2: // busy for the first pass
+			w.WriteHeader(503)
 		case r.URL.Path == "/artist" && strings.Contains(q, "Black Nylon"):
 			js(w, map[string]any{"count": 2, "artists": []any{
 				map[string]any{"id": "mb-bn", "name": "Black Nylon", "country": "IE", "disambiguation": "Band from Dublin",
@@ -58,6 +62,8 @@ func fakes(t *testing.T) (*httptest.Server, *httptest.Server) {
 				map[string]any{"type": "bandcamp", "url": map[string]any{"resource": "http://blacknylon.bandcamp.com/"}},
 				map[string]any{"type": "official homepage", "url": map[string]any{"resource": "javascript:alert(1)"}},
 				map[string]any{"type": "discogs", "url": map[string]any{"resource": "https://www.discogs.com/artist/1"}}}})
+		case r.URL.Path == "/artist/mb-tt" && links.Add(1) <= 2: // found, but its links only the second time
+			w.WriteHeader(503)
 		case strings.HasPrefix(r.URL.Path, "/artist/"):
 			js(w, map[string]any{"relations": []any{}})
 		case r.URL.Path == "/recording":
@@ -103,6 +109,7 @@ func TestRun(t *testing.T) {
 		{"gash", "USA", "Eau Claire, WI", "experimental"},
 		{"Two Tracks", "UK", "Leeds, England", "indie"},
 		{"Flaky", "USA", "Austin, TX", "rock"},
+		{"Late Answer", "USA", "Austin, TX", "rock"},
 		{"Shed", "USA", "Austin, TX", "rock"},
 		{"Nobody", "USA", "Austin, TX", "rock"},
 		{"Chelsea Days", "USA", "Oklahoma City, OK", "psychedelic indie"},
@@ -126,7 +133,7 @@ func TestRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sum.Artists != 9 || sum.Errors != 2 || sum.Kept != 2 || sum.Snapshots != 2 || sum.TopTracks != 2 {
+	if sum.Artists != 10 || sum.MB["match"] != 3 || sum.MB["not_found"] != 2 || sum.Errors != 2 || sum.Kept != 2 || sum.Snapshots != 2 || sum.TopTracks != 2 {
 		t.Fatalf("summary: %+v", sum)
 	}
 	var tops []string
@@ -158,6 +165,7 @@ func TestRun(t *testing.T) {
 		"Settled/musicbrainz":      "match person x-musicbrainz",
 		"Settled/deezer":           "match person x-deezer",
 		"Nobody/musicbrainz":       "not_found  ",          // asked twice, empty both times
+		"Late Answer/musicbrainz":  "not_found  ",          // refused at first, answered at the end
 		"Chelsea Days/musicbrainz": "match city mb-cd",     // no country in MusicBrainz, the city agrees
 		"Elsewhere/musicbrainz":    "uncertain name mb-el", // no country, another city
 	} {

@@ -24,7 +24,8 @@ Artist insights (design: docver set `sxsw-artist-insights`):
   with `record_lastfm` (write): identity and how sure, a dated listening snapshot, tags,
   similar artists, top tracks. Figures, tags, edges and tracks are stored only for a `match`.
 - `start_enrichment` (write) and `enrichment_status` (read): MusicBrainz and Deezer
-  (identity, MusicBrainz tags, Deezer fan snapshots and top tracks), run in the
+  (identity, MusicBrainz tags, Deezer fan snapshots and top tracks; acts a source was too
+  busy for are tried once more at the end), run in the
   background by the server, also every `ENRICH_EVERY` (default a week), no keys needed;
   and YouTube (below), every `YOUTUBE_EVERY` (default a day). `what` picks one or both.
 - `set_lineup` (write): who plays a party or showcase, the whole bill at once, in the order

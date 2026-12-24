@@ -79,7 +79,7 @@ type Summary struct {
 	MB        map[string]int `json:"musicbrainz"`
 	Deezer    map[string]int `json:"deezer"`
 	Kept      int            `json:"kept_person"`
-	Errors    int            `json:"errors"`
+	Errors    int            `json:"errors"` // artists a source did not answer for, twice
 	Snapshots int            `json:"fan_snapshots"`
 	TopTracks int            `json:"top_track_lists"`
 	YouTube   *YTSummary     `json:"youtube,omitempty"`
@@ -483,6 +483,87 @@ func WriteTopTracks(ctx context.Context, db interface {
 	return tx.Commit(ctx)
 }
 
+// act looks one artist up. again: a source did not answer, so it isn't done; sum
+// is what was found until then.
+func (r *runner) act(ctx context.Context, pool *pgxpool.Pool, a artist, today string) (sum Summary, again bool, err error) {
+	sum = Summary{MB: map[string]int{}, Deezer: map[string]int{}}
+	log := r.cfg.Log.With("artist", a.name)
+	mbid := a.mbid
+	if a.mbPerson {
+		sum.Kept++
+	} else {
+		id, entry, err := r.musicbrainz(ctx, a)
+		if err != nil {
+			log.Warn("musicbrainz", "err", err)
+			return sum, true, nil // without MusicBrainz the Deezer check can't be done either
+		}
+		sum.MB[id.match]++
+		if err := writeID(ctx, pool, a.id, "musicbrainz", id, today); err != nil {
+			return sum, false, err
+		}
+		if entry != nil {
+			mbid = entry.ID
+			if err := writeTags(ctx, pool, a.id, entry, today); err != nil {
+				return sum, false, err
+			}
+		}
+	}
+	var rels []mbRel // none without a match: links are only the act's own
+	if mbid != "" {
+		var err error
+		if rels, err = r.relations(ctx, mbid); err != nil {
+			log.Warn("musicbrainz links", "err", err)
+			return sum, true, nil
+		}
+	}
+	if err := writeLinks(ctx, pool, a.id, rels, today); err != nil {
+		return sum, false, err
+	}
+	if a.dzPerson {
+		sum.Kept++
+		return sum, false, nil
+	}
+	id, fans, err := r.deezer(ctx, a, mbid, rels)
+	if err != nil {
+		log.Warn("deezer", "err", err)
+		return sum, true, nil
+	}
+	sum.Deezer[id.match]++
+	if err := writeID(ctx, pool, a.id, "deezer", id, today); err != nil {
+		return sum, false, err
+	}
+	if id.match == "match" {
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO artist_stats (artist_id, source, taken, fans) VALUES ($1, 'deezer', $2, $3)
+			ON CONFLICT (artist_id, source, taken) DO UPDATE SET fans = EXCLUDED.fans`, a.id, today, fans); err != nil {
+			return sum, false, err
+		}
+		sum.Snapshots++
+		titles, err := r.deezerTop(ctx, id.externalID)
+		if err != nil {
+			log.Warn("deezer top", "err", err)
+			return sum, true, nil
+		}
+		if err := WriteTopTracks(ctx, pool, a.id, "deezer", titles, today); err != nil {
+			return sum, false, err
+		}
+		sum.TopTracks++
+	}
+	return sum, false, nil
+}
+
+func (s *Summary) add(o Summary) {
+	for k, n := range o.MB {
+		s.MB[k] += n
+	}
+	for k, n := range o.Deezer {
+		s.Deezer[k] += n
+	}
+	s.Kept += o.Kept
+	s.Snapshots += o.Snapshots
+	s.TopTracks += o.TopTracks
+}
+
 // Run enriches every artist of a year and logs the run in refresh_log.
 func Run(ctx context.Context, pool *pgxpool.Pool, year int, cfg Config) (Summary, error) {
 	r := &runner{cfg: cfg}
@@ -507,78 +588,39 @@ func Run(ctx context.Context, pool *pgxpool.Pool, year int, cfg Config) (Summary
 		return sum, err
 	}
 	today := time.Now().UTC().Format(time.DateOnly)
-	for _, a := range artists {
-		if err := ctx.Err(); err != nil {
-			return sum, err
-		}
-		sum.Artists++
-		log := cfg.Log.With("artist", a.name)
-		mbid := a.mbid
-		if a.mbPerson {
-			sum.Kept++
-		} else {
-			id, entry, err := r.musicbrainz(ctx, a)
+	sum.Artists = len(artists)
+	part := map[int64]Summary{} // of the refused
+	pass := func(acts []artist) (refused []artist, err error) {
+		for _, a := range acts {
+			if err := ctx.Err(); err != nil {
+				return refused, err
+			}
+			one, again, err := r.act(ctx, pool, a, today)
 			if err != nil {
-				log.Warn("musicbrainz", "err", err)
-				sum.Errors++
-				continue // without MusicBrainz the Deezer check can't be done either
+				return refused, err
 			}
-			sum.MB[id.match]++
-			if err := writeID(ctx, pool, a.id, "musicbrainz", id, today); err != nil {
-				return sum, err
-			}
-			if entry != nil {
-				mbid = entry.ID
-				if err := writeTags(ctx, pool, a.id, entry, today); err != nil {
-					return sum, err
-				}
-			}
-		}
-		var rels []mbRel // none without a match: links are only the act's own
-		if mbid != "" {
-			var err error
-			if rels, err = r.relations(ctx, mbid); err != nil {
-				log.Warn("musicbrainz links", "err", err)
-				sum.Errors++
+			if again {
+				refused = append(refused, a)
+				part[a.id] = one
 				continue
 			}
+			sum.add(one)
 		}
-		if err := writeLinks(ctx, pool, a.id, rels, today); err != nil {
-			return sum, err
-		}
-		if a.dzPerson {
-			sum.Kept++
-			continue
-		}
-		id, fans, err := r.deezer(ctx, a, mbid, rels)
-		if err != nil {
-			log.Warn("deezer", "err", err)
-			sum.Errors++
-			continue
-		}
-		sum.Deezer[id.match]++
-		if err := writeID(ctx, pool, a.id, "deezer", id, today); err != nil {
-			return sum, err
-		}
-		if id.match == "match" {
-			if _, err := pool.Exec(ctx, `
-				INSERT INTO artist_stats (artist_id, source, taken, fans) VALUES ($1, 'deezer', $2, $3)
-				ON CONFLICT (artist_id, source, taken) DO UPDATE SET fans = EXCLUDED.fans`, a.id, today, fans); err != nil {
-				return sum, err
-			}
-			sum.Snapshots++
-			titles, err := r.deezerTop(ctx, id.externalID)
-			if err != nil {
-				log.Warn("deezer top", "err", err)
-				sum.Errors++
-				continue
-			}
-			if err := WriteTopTracks(ctx, pool, a.id, "deezer", titles, today); err != nil {
-				return sum, err
-			}
-			sum.TopTracks++
-		}
+		return refused, nil
 	}
+	refused, err := pass(artists)
+	// MusicBrainz is often busy for some of them only: those are asked for once more. Not
+	// when it hardly answered at all.
+	if err == nil && len(refused)*2 < len(artists) {
+		refused, err = pass(refused)
+	}
+	if err != nil {
+		return sum, err
+	}
+	for _, a := range refused {
+		sum.add(part[a.id])
+	}
+	sum.Errors = len(refused)
 	notes, _ := json.Marshal(sum)
 	_, err = pool.Exec(ctx, `INSERT INTO refresh_log (category, added, changed, notes) VALUES ('artist-sources', $1, 0, $2)`,
 		sum.Snapshots, fmt.Sprintf("year %d, MusicBrainz + Deezer: %s", year, notes))
