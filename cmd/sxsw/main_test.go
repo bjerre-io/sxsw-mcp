@@ -220,7 +220,7 @@ func TestTools(t *testing.T) {
 	for _, x := range lt.Tools {
 		names = append(names, x.Name)
 	}
-	if strings.Join(names, ",") != "add_video,artist_sound,artist_sources,artist_videos,enrichment_status,hide_video,identity_review,lastfm_todo,list,list_parties,log_refresh,query,record_lastfm,schema,search,set_artist_genre,set_artist_id,sounds_like,start_enrichment,upsert_ai_resource,upsert_artist,upsert_film,upsert_party,upsert_speaker,upsert_venue" {
+	if strings.Join(names, ",") != "add_video,artist_sound,artist_sources,artist_videos,enrichment_status,hide_video,identity_review,lastfm_todo,list,list_parties,log_refresh,my_lists,my_ratings,query,record_lastfm,schema,search,set_artist_genre,set_artist_id,sounds_like,start_enrichment,upsert_ai_resource,upsert_artist,upsert_film,upsert_party,upsert_speaker,upsert_venue" {
 		t.Fatalf("tools: %v", names)
 	}
 

@@ -1,0 +1,189 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+
+	"github.com/bjerre-io/sxsw-mcp/internal/items"
+	"github.com/bjerre-io/sxsw-mcp/internal/mine"
+	"github.com/jackc/pgx/v5"
+)
+
+// The /v1/me routes act on the signed-in person's own lists and ratings. They need the
+// read groups only (it's the person's own data), and the person is always the token's
+// subject: a sub in a body or a query is ignored.
+
+const maxBody = 256 << 10
+
+// me runs f for the signed-in person, in a transaction with the statement timeout, and
+// turns its errors into answers. ok is false when an answer has been written.
+func (a *API) me(w http.ResponseWriter, r *http.Request, write bool, f func(ctx context.Context, tx pgx.Tx, sub string) error) (ok bool) {
+	sub, ok := subject(w, r)
+	if !ok {
+		return false
+	}
+	ctx := r.Context()
+	run := func(tx pgx.Tx) error { return f(ctx, tx, sub) }
+	var err error
+	if write {
+		err = pgx.BeginFunc(ctx, a.DB, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = '"+statementTimeout+"'"); err != nil {
+				return err
+			}
+			return run(tx)
+		})
+	} else {
+		err = a.readTx(ctx, run)
+	}
+	var invalid items.Invalid
+	var conflict mine.Conflict
+	switch {
+	case err == nil:
+		return true
+	case errors.As(err, &invalid):
+		writeErr(w, http.StatusBadRequest, "invalid_request", invalid.Error())
+	case errors.As(err, &conflict):
+		writeErr(w, http.StatusConflict, "conflict", conflict.Error())
+	case errors.Is(err, mine.ErrNotFound):
+		writeErr(w, http.StatusNotFound, "not_found", "no such list or item")
+	default:
+		a.fail(w, r, err)
+	}
+	return false
+}
+
+func body(w http.ResponseWriter, r *http.Request, v any) bool {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(v); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid_request", "body: want a JSON object of the documented fields")
+		return false
+	}
+	return true
+}
+
+// GET /v1/me/lists: the person's lists, the last used first, without their items.
+func (a *API) myLists(w http.ResponseWriter, r *http.Request) {
+	var out []mine.List
+	if a.me(w, r, false, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
+		out, err = mine.Lists(ctx, tx, sub)
+		return err
+	}) {
+		writeOwn(w, http.StatusOK, map[string]any{"lists": out})
+	}
+}
+
+// POST /v1/me/lists {year, mode, filter: {genre, style, listed, none, q}, name}: a list
+// of the items that match now; name is optional. Answers 201 with {id}.
+func (a *API) newList(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Year   int          `json:"year"`
+		Mode   string       `json:"mode"`
+		Name   string       `json:"name"`
+		Filter items.Filter `json:"filter"`
+	}
+	if !body(w, r, &b) {
+		return
+	}
+	var id int64
+	if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
+		if b.Year < 2000 || b.Year > 2100 {
+			return items.Invalid("year: want a festival year such as 2027")
+		}
+		if err := b.Filter.Check(b.Mode); err != nil {
+			return err
+		}
+		id, err = mine.Create(ctx, tx, sub, b.Year, b.Mode, b.Name, b.Filter)
+		return err
+	}) {
+		writeOwn(w, http.StatusCreated, map[string]any{"id": id})
+	}
+}
+
+// GET /v1/me/lists/{id}: a list with its items in order, and the new matches.
+func (a *API) myList(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var out *mine.Full
+	if a.me(w, r, false, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
+		out, err = mine.Get(ctx, tx, sub, id)
+		return err
+	}) {
+		writeOwn(w, http.StatusOK, out)
+	}
+}
+
+// PATCH /v1/me/lists/{id} {name, remove, add, order, position}: see mine.Change. 204;
+// 409 when the order or position doesn't fit the list as it is now.
+func (a *API) changeList(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var c mine.Change
+	if !body(w, r, &c) {
+		return
+	}
+	if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) error {
+		return mine.Update(ctx, tx, sub, id, c)
+	}) {
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// PUT /v1/me/ratings/{kind}/{id} {triage, stars, note}: the whole rating; stars and
+// note are optional, and left out they are cleared. Answers the rating.
+func (a *API) rate(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var b struct {
+		Triage string  `json:"triage"`
+		Stars  *int    `json:"stars"`
+		Note   *string `json:"note"`
+	}
+	if !body(w, r, &b) {
+		return
+	}
+	var out *items.Rating
+	if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
+		out, err = mine.Rate(ctx, tx, sub, r.PathValue("kind"), id, b.Triage, b.Stars, b.Note)
+		return err
+	}) {
+		writeOwn(w, http.StatusOK, out)
+	}
+}
+
+// DELETE /v1/me/ratings/{kind}/{id}: clears the rating; 204 also when there was none.
+func (a *API) unrate(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) error {
+		return mine.Clear(ctx, tx, sub, r.PathValue("kind"), id)
+	}) {
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// GET /v1/me/ratings?year=&kind=: the person's ratings, both parameters optional.
+func (a *API) myRatings(w http.ResponseWriter, r *http.Request) {
+	y := 0
+	if r.URL.Query().Get("year") != "" {
+		var err error
+		if y, err = year(r); !params(w, err) {
+			return
+		}
+	}
+	var out []mine.Rated
+	if a.me(w, r, false, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
+		out, err = mine.Ratings(ctx, tx, sub, y, r.URL.Query().Get("kind"), "")
+		return err
+	}) {
+		writeOwn(w, http.StatusOK, map[string]any{"ratings": out})
+	}
+}

@@ -13,6 +13,8 @@ checked again here.
 ## Tools
 Read: `schema`, `search` (full text + fuzzy names), `list`, `list_parties` (day plan
 with overlaps), `query` (one read-only SELECT, 5 s, 500 rows, under a SELECT-only role).
+`my_lists` and `my_ratings`: the caller's own lists and ratings from the web app (the
+token's `sub`); `query` can't read those tables, so nobody sees another person's.
 Write (group `sxsw-write`): `upsert_artist`, `upsert_speaker`, `upsert_party`,
 `upsert_film`, `upsert_venue`, `upsert_ai_resource`, `log_refresh`. No deletes.
 
@@ -128,7 +130,7 @@ mixes several acts, so the counts aren't theirs alone), `uncertain` or `not_foun
 
 ## JSON API
 For the web app (sxsw-web). It's off unless `API_PREFIX` is set (the fleet uses
-`/sxsw/api`), and read-only:
+`/sxsw/api`). It writes only the caller's own lists and ratings (`/v1/me`):
 - `GET /v1/years`: the years with data.
 - `GET /v1/venues?year=`: a GeoJSON FeatureCollection of the venues that have
   coordinates, plus `unplaced` (no coordinates) and `unmatched` (party venue names with
@@ -165,8 +167,30 @@ For the web app (sxsw-web). It's off unless `API_PREFIX` is set (the fleet uses
   Unrated first, then by Last.fm listeners, then by name.
 - `GET /v1/films/{id}` and `GET /v1/speakers/{id}`: the tracker's facts for one.
 
+Under `/v1/me` everything belongs to the token's `sub`; a `sub` in a body or query is
+ignored, and another person's list answers 404, as one that doesn't exist. The read
+groups are enough. Tables: `lists`, `list_items`, `list_positions`, `ratings`.
+- `GET /v1/me/lists`: `lists`, the last used first: `id`, `year`, `mode`, `name`,
+  `filter`, `count`, `rated`, `position` (the item the person was on, or null), `index`
+  (its place, 1 first), `created`, `updated`, `opened`.
+- `POST /v1/me/lists` `{year, mode, filter: {genre, style, listed, none, q}, name}`:
+  saves what matches now, in the default order of `/v1/items`; 201 `{id}`. 400 when
+  nothing matches.
+- `GET /v1/me/lists/{id}`: the same fields with `items` in order, and `new`: what
+  matches the filter and isn't in the list, except items the person took out.
+- `PATCH /v1/me/lists/{id}` with any of `name`, `remove` (ids), `add` (ids of the list's
+  mode and year, put at the end), `order` (every id of the list, once) and `position`
+  (an id), applied in that order, all or nothing; 204. 409 when `order` or `position`
+  doesn't fit the list (it was changed on another device: read it again). A place on a
+  removed item moves to the next one.
+- `PUT /v1/me/ratings/{kind}/{id}` `{triage, stars, note}`: the whole rating (`kind`
+  artist, film or speaker; `triage` must, maybe or skip; `stars` 1-5 and `note`
+  optional). `DELETE` clears it (204).
+- `GET /v1/me/ratings?year=&kind=`: `ratings` with each item's `name` and `year`.
+
 Routes name their columns: no notes, sources or source keys. Responses are
-`Cache-Control: private, max-age=60`.
+`Cache-Control: private, max-age=60`, and `no-store` where they hold a person's ratings
+or lists.
 
 ## Sound routes (the sxsw-sound worker)
 Design: docver set `sxsw-artist-insights`, `changes/sound-analysis.md`. The worker

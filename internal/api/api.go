@@ -1,4 +1,5 @@
-// Package api: a read-only JSON API over the tracker for sxsw-web (sxsw.bjerre.io).
+// Package api: the JSON API over the tracker for sxsw-web (sxsw.bjerre.io). It writes
+// only a person's own lists and ratings (/v1/me, me.go); the tracker is read-only here.
 // Resource-shaped and versioned (/v1/venues, /v1/parties, ...), not shaped for one
 // page, so later pages reuse it. Each route names its columns: notes, sources and
 // source keys stay out unless a page needs them.
@@ -41,6 +42,13 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/speakers/{id}", a.speaker)
 	mux.HandleFunc("GET /v1/facets", a.facets)
 	mux.HandleFunc("GET /v1/items", a.items)
+	mux.HandleFunc("GET /v1/me/lists", a.myLists)
+	mux.HandleFunc("POST /v1/me/lists", a.newList)
+	mux.HandleFunc("GET /v1/me/lists/{id}", a.myList)
+	mux.HandleFunc("PATCH /v1/me/lists/{id}", a.changeList)
+	mux.HandleFunc("GET /v1/me/ratings", a.myRatings)
+	mux.HandleFunc("PUT /v1/me/ratings/{kind}/{id}", a.rate)
+	mux.HandleFunc("DELETE /v1/me/ratings/{kind}/{id}", a.unrate)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not_found", "no such route")
 	})

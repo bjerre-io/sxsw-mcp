@@ -351,6 +351,10 @@ func (t *Tools) Register(s *mcp.Server) {
 		Description: "The party plan: parties for a year or one day, in start-time order, each with the parties it overlaps. Cancelled ones are left out unless asked for."}, t.ListParties)
 	mcp.AddTool(s, &mcp.Tool{Name: "query", Annotations: ro,
 		Description: "Run one read-only SQL SELECT (PostgreSQL) for questions the other tools don't cover. 5 second limit, at most 500 rows."}, t.Query)
+	mcp.AddTool(s, &mcp.Tool{Name: "my_lists", Annotations: ro,
+		Description: "Your own lists from the SXSW web app: name, mode (music, films, speakers), how many items, how many you rated, and where you were. With list_id, that list's items in order with your ratings, and new matches (items that fit its filter and aren't in it). Lists are changed in the app."}, t.MyLists)
+	mcp.AddTool(s, &mcp.Tool{Name: "my_ratings", Annotations: ro,
+		Description: "Your own ratings from the SXSW web app: must, maybe or skip per artist, film or speaker, with optional stars (1-5) and note; musts first. Ratings are given in the app, and other people's are never shown."}, t.MyRatings)
 }
 
 func keys(m map[string]string) []string {
