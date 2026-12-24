@@ -56,6 +56,7 @@ func TestDevServer(t *testing.T) {
 		readGroups: []string{"sxsw"}, writeGroups: []string{"sxsw-write"},
 		apiPrefix: "/sxsw/api", apiAudience: "sxsw-web",
 		enrich: &enrich.Background{Pool: pool, Cfg: enrich.Defaults("dev", "", log)}, sound: &sound.Service{DB: pool, Log: log, Ctx: ctx},
+		tv: testTV(t, ctx, log),
 	}, nil)
 	if err != nil {
 		t.Fatal(err)

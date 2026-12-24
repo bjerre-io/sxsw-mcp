@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/bjerre-io/sxsw-mcp/internal/lounge"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -27,6 +28,7 @@ const (
 type API struct {
 	DB  *pgxpool.Pool
 	Log *slog.Logger
+	TV  *lounge.Service
 }
 
 // Handler serves the /v1 routes; mount it under the prefix with the token check in
@@ -61,6 +63,13 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/me/crew/session", a.session)
 	mux.HandleFunc("PUT /v1/me/crew/session", a.lead)
 	mux.HandleFunc("DELETE /v1/me/crew/session", a.endSession)
+	mux.HandleFunc("GET /v1/me/tvs", a.tvs)
+	mux.HandleFunc("POST /v1/me/tvs", a.pairTV)
+	mux.HandleFunc("GET /v1/me/tvs/{id}", a.tvNow)
+	mux.HandleFunc("DELETE /v1/me/tvs/{id}", a.removeTV)
+	mux.HandleFunc("POST /v1/me/tvs/{id}/play", a.tvPlay)
+	mux.HandleFunc("POST /v1/me/tvs/{id}/pause", a.tvCommand((*lounge.Service).Pause))
+	mux.HandleFunc("POST /v1/me/tvs/{id}/resume", a.tvCommand((*lounge.Service).Resume))
 	mux.HandleFunc("GET /v1/me/together", a.together)
 	mux.HandleFunc("POST /v1/me/together/waiting", a.waitingList)
 	mux.HandleFunc("GET /v1/me/showcases", a.showcases)

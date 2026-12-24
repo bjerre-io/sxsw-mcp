@@ -178,7 +178,8 @@ For the web app (sxsw-web). It's off unless `API_PREFIX` is set (the fleet uses
 Under `/v1/me` everything belongs to the token's `sub`; a `sub` in a body or query is
 ignored, and another person's list answers 404, as one that doesn't exist. The read
 groups are enough. Tables: `lists`, `list_items`, `list_positions`, `ratings`, `crews`,
-`crew_members`, `crew_invites`, `crew_decisions`, `crew_sessions`.
+`crew_members`, `crew_invites`, `crew_decisions`, `crew_sessions`,
+`tvs`.
 - `GET /v1/me/lists`: `lists`, the last used first: `id`, `year`, `mode`, `name`,
   `filter`, `count`, `rated`, `mine`, `shared`, `by` (the owner's name in the crew, or
   null), `position` (the item the person was on, or null), `index`
@@ -243,6 +244,16 @@ groups are enough. Tables: `lists`, `list_items`, `list_positions`, `ratings`, `
   act that is not in SXSW's lineup.
 - `POST /v1/me/showcases/{id}/list` `{what}`: a list of its acts not rated yet (`rest`), or of
   the maybes and skips on a bill with a must (`again`); 201 `{id}`, 400 when there are none.
+- `GET /v1/me/tvs`: `tvs` the person can play on: `id`, `name`, `mine` (else a crew member
+  paired it). `POST` `{code, name}` pairs one with the code its YouTube app shows (Settings,
+  Link with TV code): 201 `{id}`, 400 for a code YouTube doesn't know. `DELETE
+  /v1/me/tvs/{id}` forgets it; only who paired it.
+- `POST /v1/me/tvs/{id}/play` `{artist_id, video_id}`: plays one of the act's stored videos,
+  without `video_id` the card's first. Answers `now` once the TV reports it (up to 15 s); 409
+  `tv_silent` when it doesn't: YouTube has to be open on the TV, the server can't start it.
+  `POST …/pause` and `…/resume`: 204. `GET /v1/me/tvs/{id}`: `now`, what the TV last reported
+  (`state` playing, paused, ad, loading or ended, `video_id`, `at`), or null.
+  YouTube's service for this is not a documented API; what knows it is in `internal/lounge`.
 - `GET /v1/me/ratings?year=&kind=`: `ratings` with each item's `name` and `year`.
 
 Routes name their columns: no notes, sources or source keys. Responses are

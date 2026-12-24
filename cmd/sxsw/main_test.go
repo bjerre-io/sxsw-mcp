@@ -83,7 +83,7 @@ func setupSound(t *testing.T) (*httptest.Server, *pgxpool.Pool, *sound.Service) 
 	mux, err := newMux(ctx, log, pool, config{
 		public: public, issuer: issuer, readGroups: []string{"sxsw"}, writeGroups: []string{"sxsw-write"},
 		apiPrefix: "/sxsw/api", apiAudience: "sxsw-web",
-		enrich: &enrich.Background{Pool: pool, Cfg: ecfg}, sound: snd,
+		enrich: &enrich.Background{Pool: pool, Cfg: ecfg}, sound: snd, tv: testTV(t, ctx, log),
 	}, keys)
 	if err != nil {
 		t.Fatal(err)

@@ -41,6 +41,7 @@ import (
 	"github.com/bjerre-io/sxsw-mcp/internal/api"
 	"github.com/bjerre-io/sxsw-mcp/internal/auth"
 	"github.com/bjerre-io/sxsw-mcp/internal/enrich"
+	"github.com/bjerre-io/sxsw-mcp/internal/lounge"
 	"github.com/bjerre-io/sxsw-mcp/internal/sound"
 	"github.com/bjerre-io/sxsw-mcp/internal/store"
 	"github.com/bjerre-io/sxsw-mcp/internal/tools"
@@ -158,11 +159,14 @@ func run(log *slog.Logger) error {
 		log.Info("sound socket", "path", path)
 	}
 
+	tvHTTP := &http.Client{Transport: ecfg.HTTP.Transport} // as the lookups, without their timeout
+	tv := lounge.New(ctx, tvHTTP, log)
+
 	mux, err := newMux(ctx, log, db, config{
 		public: public, issuer: issuer, jwksURL: env("JWKS_URL", strings.TrimSuffix(issuer, "/")+"/oidc/certs"),
 		readGroups: list(env("READ_GROUPS", "sxsw")), writeGroups: list(env("WRITE_GROUPS", "sxsw-write")),
 		apiPrefix: os.Getenv("API_PREFIX"), apiAudience: env("API_AUDIENCE", "sxsw-web"),
-		enrich: bg, sound: snd,
+		enrich: bg, sound: snd, tv: tv,
 	}, nil)
 	if err != nil {
 		return err
@@ -188,6 +192,7 @@ type config struct {
 	apiPrefix, apiAudience  string
 	enrich                  *enrich.Background
 	sound                   *sound.Service
+	tv                      *lounge.Service
 }
 
 // soundSocket starts the sound routes on a Unix socket (SOUND_SOCKET), with the uids
@@ -282,7 +287,7 @@ func newMux(ctx context.Context, log *slog.Logger, db *pgxpool.Pool, cfg config,
 		if err != nil {
 			return nil, err
 		}
-		a := &api.API{DB: db, Log: log}
+		a := &api.API{DB: db, Log: log, TV: cfg.tv}
 		mux.Handle(p+"/", apiVerifier.JSONMiddleware(http.StripPrefix(p, a.Handler())))
 		// The sxsw-sound worker's routes, for running it off apps-1 (on apps-1 it uses
 		// SOUND_SOCKET): the write group, todo included.
