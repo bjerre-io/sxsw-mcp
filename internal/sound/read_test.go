@@ -16,6 +16,8 @@ func TestLine(t *testing.T) {
 			Instruments: []Scored{{"voice", .9}, {"synthesizer", .4}}}, "mostly slow (80 BPM), quiet, synth-driven, instrumental"},
 		{Features{TempoFeel: s("mixed"), LUFS: f(-9), Voice: f(0.5), Moods: []Scored{{"calm", .2}}, Instruments: []Scored{{"theremin", .3}}},
 			"mixed tempo, calm, theremin-driven, partly sung"},
+		{Features{TempoFeel: s("mixed"), TempoMin: f(85.0), TempoMax: f(172.3), LUFS: f(-11), Voice: f(0.71)},
+			"85-172 BPM, sung"},
 		{Features{TempoFeel: s("mid"), LUFS: f(-14)}, "mostly mid-tempo"},
 		{Features{}, ""},
 	} {

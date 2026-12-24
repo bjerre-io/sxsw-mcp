@@ -159,8 +159,9 @@ func ReadNeighbours(ctx context.Context, q Querier, artistID int64, limit int) (
 
 // LineRules documents Line, for the tool description and the README.
 const LineRules = "Sound line, parts in this order, each left out when its input is missing: " +
-	"tempo (tempo_feel slow/mid/fast as \"mostly slow\", \"mostly mid-tempo\", \"mostly fast\", mixed as \"mixed tempo\", " +
-	"with the BPM range of the tracks, e.g. \"(128-164 BPM)\"); " +
+	"tempo (tempo_feel slow/mid/fast as \"mostly slow\", \"mostly mid-tempo\", \"mostly fast\" with the BPM range of the tracks, " +
+	"e.g. \"mostly fast (128-164 BPM)\"; mixed, where the tracks really differ in speed, as the range alone, e.g. \"85-172 BPM\", " +
+	"or \"mixed tempo\" when there is no range); " +
 	"loudness (\"loud\" if lufs > -9, \"quiet\" if lufs < -14, else nothing); " +
 	"the top two moods joined with \"/\" (e.g. \"dark/energetic\"); " +
 	"the top instrument's family as \"<family>-driven\" (guitar, bass, synth, beat, keys, string, horn, woodwind, drum; voice is skipped); " +
@@ -188,10 +189,17 @@ func Line(f *Features) string {
 		if t != "" {
 			if f.TempoMin != nil && f.TempoMax != nil {
 				lo, hi := math.Round(*f.TempoMin), math.Round(*f.TempoMax)
+				rng := fmt.Sprintf("%.0f-%.0f BPM", lo, hi)
 				if lo == hi {
-					t += fmt.Sprintf(" (%.0f BPM)", lo)
+					rng = fmt.Sprintf("%.0f BPM", lo)
+				}
+				// Mixed means the tracks really differ in speed (checked against
+				// half/double-time readings, docver sxsw-artist-insights
+				// changes/sound-analysis.md): the range says more than a label.
+				if *f.TempoFeel == "mixed" {
+					t = rng
 				} else {
-					t += fmt.Sprintf(" (%.0f-%.0f BPM)", lo, hi)
+					t += " (" + rng + ")"
 				}
 			}
 			parts = append(parts, t)

@@ -73,8 +73,10 @@ Artist insights (design: docver set `sxsw-artist-insights`):
 loud, dark/energetic, guitar-driven, sung". Parts in this order, each left out when
 its input is missing, joined with ", ":
 1. tempo: `tempo_feel` slow / mid / fast as "mostly slow" / "mostly mid-tempo" /
-   "mostly fast", mixed as "mixed tempo", with the tracks' BPM range rounded
-   ("(128-164 BPM)", or "(128 BPM)" when equal);
+   "mostly fast", with the tracks' BPM range rounded ("(128-164 BPM)", or
+   "(128 BPM)" when equal); mixed (the tracks really differ in speed, not
+   half/double-time readings) as the range alone ("85-172 BPM"), or "mixed tempo"
+   when there is no range;
 2. loudness: "loud" if `lufs` > -9, "quiet" if `lufs` < -14, else nothing;
 3. the top two moods joined with "/";
 4. the top instrument (skipping `voice`) as its family + "-driven": guitar, bass,
