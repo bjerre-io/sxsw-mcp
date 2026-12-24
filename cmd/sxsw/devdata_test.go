@@ -68,4 +68,18 @@ INSERT INTO films (year, title, directors, festival_section, premiere_status, th
 INSERT INTO speakers (year, name, role, session_type, event, session_title, session_date, session_venue, latest_work, upcoming_work, upcoming_work_date) VALUES
  (2027, 'Gail Robot', 'Robotics lead', 'Keynote', 'AI', 'Hands that help', '2027-03-13', 'Hall B', 'A book on grippers', 'A second book', '2028'),
  (2027, 'Hugo Panel', 'Host', 'Panel', NULL, 'Talking about talking', NULL, NULL, NULL, NULL, NULL);
+INSERT INTO outlets (domain, name, scope, kind, hometowns) VALUES ('cork.example', 'The Cork Example', 'local', 'paper', '{Cork}');
+INSERT INTO artist_docs (artist_id, url, kind, outlet, title, published, rating, match, names_artist, checked, anchors, extract) SELECT id, u, k, o, t, d::date, r, m, true, current_date, an::text[], x::jsonb
+ FROM artists JOIN (VALUES
+ ('Amber Transit', 'https://amber.example/about', 'bio', NULL, 'About Amber Transit', NULL, NULL, 'confirmed', '{"place:Cork, Ireland","release:Night Buses"}', '{"claims": [{"kind": "members", "text": "a trio from Cork"}]}'),
+ ('Amber Transit', 'https://thequietus.com/amber', 'review', 'thequietus.com', 'Amber Transit: Night Buses', '2026-09-04', '8/10', 'confirmed', '{"place:Cork, Ireland","release:Night Buses"}', '{"claims": [{"kind": "sound", "text": "wiry guitars over a drum machine"}]}'),
+ ('Amber Transit', 'https://cork.example/amber', 'feature', 'cork.example', 'Three friends and a van', '2025-05-02', NULL, 'probable', '{"place:Cork"}', '{"claims": [{"kind": "milestone", "text": "first played in a bus depot"}]}'),
+ ('Broken Lanterns', 'https://nme.com/lanterns', 'news', 'nme.com', 'Broken Lanterns sign off', '2026-02-01', NULL, 'probable', '{"place:Leeds, UK"}', '{"claims": [{"kind": "sound", "text": "loud"}]}')
+ ) v (n, u, k, o, t, d, r, m, an, x) ON v.n = name;
+INSERT INTO artist_summary (artist_id, summary_md, citations, status, inputs_hash) SELECT a.id,
+ CASE a.name WHEN 'Amber Transit' THEN 'Amber Transit are a trio from Cork [1]. The Quietus hears wiry guitars over a drum machine on Night Buses and gives it 8/10 [2]. Per The Cork Example, the three first played in a bus depot [3]. They still call themselves a trio, drum machine or not [1].'
+  ELSE 'Not to be shown [1].' END,
+ (SELECT jsonb_agg(jsonb_build_object('n', n, 'doc_id', id)) FROM (SELECT id, row_number() OVER (ORDER BY id) n FROM artist_docs WHERE artist_id = a.id) d),
+ CASE a.name WHEN 'Amber Transit' THEN 'ok' ELSE 'needs_review' END, 'dev'
+ FROM artists a WHERE a.name IN ('Amber Transit', 'Broken Lanterns');
 `
