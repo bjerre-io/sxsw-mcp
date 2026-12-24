@@ -36,7 +36,7 @@ var searchable = []string{"artists", "speakers", "parties", "films"}
 // artist_id), described by schema next to the year tables.
 var artistTables = []string{"artist_ids", "artist_stats", "artist_tags", "artist_similar", "artist_top_tracks",
 	"artist_videos", "artist_links", "artist_sound", "artist_sound_tracks", "artist_genre", "tag_style_map", "live_channels", "lineup",
-	"outlets", "artist_docs", "artist_research", "artist_summary"}
+	"outlets", "place_regions", "place_aliases", "artist_docs", "artist_research", "artist_summary"}
 
 type Tools struct {
 	DB  *pgxpool.Pool

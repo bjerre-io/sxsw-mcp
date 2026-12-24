@@ -86,7 +86,7 @@ func TestResearch(t *testing.T) {
 		}
 		return d
 	}
-	place := j{"kind": "place", "value": "Leeds"}
+	place := j{"kind": "place", "value": "Leeds, UK"}
 	claim := func(kind, text string) []j { return []j{{"kind": kind, "text": text}} }
 	docs := []j{
 		page("https://thequietus.com/marigold?utm_source=x", j{"anchors": []j{place, {"kind": "release", "value": "Wet Cement"}}, "claims": claim("sound", "clipped guitars over motorik drums"),
@@ -217,5 +217,61 @@ func TestResearch(t *testing.T) {
 	}
 	if out := ok(r, "query", j{"sql": "SELECT count(*) FROM artist_docs, outlets, artist_summary, artist_research"}); out["rows"] == nil {
 		t.Errorf("query: %v", out)
+	}
+}
+
+// TestResearchPlaces is the case that failed in the first try from Claude Duet: two pages of
+// an act's hometown paper, whose identities are all unsure.
+func TestResearchPlaces(t *testing.T) {
+	srv, pool := setup(t)
+	ctx := context.Background()
+	const name = "Marigold Static"
+	if _, err := pool.Exec(ctx, `UPDATE artists SET hometown = 'Eau Claire, WI', country = 'USA' WHERE name = $1`, name); err != nil {
+		t.Fatal(err)
+	}
+	w, err := connect(t, srv, token(t, jwt.MapClaims{"groups": []string{"sxsw", "sxsw-write"}}, key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	page := func(url, place string) j {
+		return j{"url": url, "kind": "feature", "names_artist": true, "anchors": []j{{"kind": "place", "value": place}, {"kind": "member", "value": "Lo Berg"}},
+			"claims": []j{{"kind": "members", "text": "Lo Berg sings"}}}
+	}
+	out, isErr := call(t, w, "record_research", j{"year": 2027, "name": name, "docs": []j{
+		page("https://volumeone.org/a", "Eau Claire, Wisconsin"), page("https://volumeone.org/b", "Eau Claire"),
+		page("https://pitchfork.com/c", "Eau Claire"), page("https://pitchfork.com/d", "Eau Claire, Michigan"), page("https://eauclaire.example/e", "Eau Claire")}})
+	if isErr {
+		t.Fatal(out)
+	}
+	check := func(got []any, want ...string) {
+		t.Helper()
+		for i, x := range got {
+			if m := x.(map[string]any)["match"]; m != want[i] {
+				t.Errorf("page %d: %v, want %s", i, x, want[i])
+			}
+		}
+	}
+	check(out["pages"].([]any), "probable", "probable", "rejected", "rejected", "rejected")
+	if x := mustJSON(out); !strings.Contains(x, "region expanded WI = Wisconsin") || !strings.Contains(x, "contradicts: Eau Claire, Michigan is not Eau Claire, WI") {
+		t.Errorf("reasons: %s", x)
+	}
+	// A new hometown outlet lifts the page it already has.
+	if out, isErr := call(t, w, "upsert_outlet", j{"domain": "eauclaire.example", "name": "EC", "scope": "local", "hometowns": []string{"Eau Claire, WI"}}); isErr {
+		t.Fatal(out)
+	}
+	stored := func() (s string) {
+		pool.QueryRow(ctx, `SELECT string_agg(match, ' ' ORDER BY id) FROM artist_docs`).Scan(&s)
+		return s
+	}
+	if s := stored(); s != "probable probable rejected rejected probable" {
+		t.Errorf("after the outlet: %s", s)
+	}
+	// Judged by older rules: put right when the server starts.
+	if _, err := pool.Exec(ctx, `UPDATE artist_docs SET match = 'rejected', reasons = '{}'`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := research.Rejudge(ctx, pool); err != nil || n != 3 || stored() != "probable probable rejected rejected probable" {
+		t.Errorf("rejudge: %d %v %s", n, err, stored())
 	}
 }

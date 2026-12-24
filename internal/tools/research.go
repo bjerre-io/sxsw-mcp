@@ -142,7 +142,7 @@ func (t *Tools) ArtistResearch(ctx context.Context, _ *mcp.CallToolRequest, a Ar
 		if out["research"], err = research.Read(ctx, tx, id, true); err != nil {
 			return err
 		}
-		if out["not_counted"], err = rowsJSON(ctx, tx, `SELECT url, match, several_acts, contradicts, http_status, checked::text FROM artist_docs
+		if out["not_counted"], err = rowsJSON(ctx, tx, `SELECT url, match, reasons, several_acts, contradicts, http_status, checked::text FROM artist_docs
 			WHERE artist_id = $1 AND match IN ('rejected', 'pending') ORDER BY id`, id); err != nil {
 			return err
 		}
@@ -194,8 +194,25 @@ func (t *Tools) UpsertOutlet(ctx context.Context, req *mcp.CallToolRequest, a Up
 		// Pages of it that were there before it was; a closer domain keeps its own.
 		tag, err := tx.Exec(ctx, `UPDATE artist_docs d SET outlet = $1 FROM (SELECT id, regexp_replace(lower(substring(url from '^https://([^/:?#]+)')), '^www\.', '') AS host FROM artist_docs) h
 			WHERE h.id = d.id AND (h.host = $1 OR right(h.host, length($1) + 1) = '.' || $1) AND (d.outlet IS NULL OR length(d.outlet) < length($1))`, domain)
+		if err != nil {
+			return err
+		}
 		pages = tag.RowsAffected()
-		return err
+		// Being an outlet of the hometown counts for a page.
+		rows, err := tx.Query(ctx, `SELECT DISTINCT artist_id FROM artist_docs WHERE outlet = $1 AND checked IS NOT NULL ORDER BY 1`, domain)
+		if err != nil {
+			return err
+		}
+		acts, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return err
+		}
+		for _, id := range acts {
+			if err := research.Rematch(ctx, tx, id); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return toolError(err)

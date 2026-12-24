@@ -14,7 +14,7 @@ import (
 
 type Anchor struct {
 	Kind  string `json:"kind" jsonschema:"place, track, release, label, member, mbid or own_channel (the page is on or linked from the act's YouTube channel)"`
-	Value string `json:"value" jsonschema:"what the page says: the city or country, the title, the label's or member's name, the id"`
+	Value string `json:"value" jsonschema:"what the page says: the place as fully as the page gives it (Eau Claire, Wisconsin), the title, the label's or member's name, the id"`
 }
 
 // Doc is a page as the routine read it.
@@ -43,6 +43,7 @@ type Doc struct {
 type Outcome struct {
 	URL     string   `json:"url"`
 	Match   string   `json:"match"`
+	Reasons []string `json:"why,omitempty"` // the anchors that counted, or what contradicts
 	Unknown []string `json:"anchors_not_counted,omitempty"`
 	Outlet  *string  `json:"outlet"`
 }
@@ -177,7 +178,7 @@ func Record(ctx context.Context, tx pgx.Tx, artist int64, docs []Doc) ([]Outcome
 	out := []Outcome{}
 	for _, id := range ids {
 		o := Outcome{Unknown: unknown[id]}
-		if err := tx.QueryRow(ctx, `SELECT url, match, outlet FROM artist_docs WHERE id = $1`, id).Scan(&o.URL, &o.Match, &o.Outlet); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT url, match, outlet, reasons FROM artist_docs WHERE id = $1`, id).Scan(&o.URL, &o.Match, &o.Outlet, &o.Reasons); err != nil {
 			return nil, err
 		}
 		out = append(out, o)

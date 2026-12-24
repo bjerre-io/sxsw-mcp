@@ -42,6 +42,7 @@ import (
 	"github.com/bjerre-io/sxsw-mcp/internal/auth"
 	"github.com/bjerre-io/sxsw-mcp/internal/enrich"
 	"github.com/bjerre-io/sxsw-mcp/internal/lounge"
+	"github.com/bjerre-io/sxsw-mcp/internal/research"
 	"github.com/bjerre-io/sxsw-mcp/internal/sound"
 	"github.com/bjerre-io/sxsw-mcp/internal/store"
 	"github.com/bjerre-io/sxsw-mcp/internal/tools"
@@ -158,6 +159,16 @@ func run(log *slog.Logger) error {
 		}()
 		log.Info("sound socket", "path", path)
 	}
+
+	// The rules for pages about an act may have changed with this release.
+	go func() {
+		switch n, err := research.Rejudge(ctx, db); {
+		case err != nil:
+			log.Error("research: judging the pages again", "err", err)
+		case n > 0:
+			log.Info("research: pages judged again", "changed", n)
+		}
+	}()
 
 	tvHTTP := &http.Client{Transport: ecfg.HTTP.Transport} // as the lookups, without their timeout
 	tv := lounge.New(ctx, tvHTTP, log)

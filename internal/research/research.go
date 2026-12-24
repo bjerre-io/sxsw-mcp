@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type Claim struct {
@@ -136,7 +137,8 @@ func Links(ctx context.Context, tx pgx.Tx, artist int64, pages map[string]string
 // act is what is known of an artist without any page.
 type act struct {
 	name          string
-	places        []string
+	country       string
+	places        gazetteer
 	tracks        []string
 	mbid, channel string
 	linked        []string // its pages by MusicBrainz
@@ -144,31 +146,34 @@ type act struct {
 	hometown      *string
 }
 
-var sameCountry = map[string]string{"united states": "usa", "us": "usa", "u s": "usa", "united states of america": "usa",
-	"united kingdom": "uk", "great britain": "uk", "britain": "uk"}
-
-func place(s string) string {
-	s = fold(s)
-	if c := sameCountry[s]; c != "" {
-		return c
-	}
-	return s
-}
-
 func load(ctx context.Context, tx pgx.Tx, id int64) (a act, err error) {
-	var country, latest, upcoming *string
+	var home, latest, upcoming *string
 	err = tx.QueryRow(ctx, `SELECT name, hometown, country, latest_release, upcoming_release,
 		array(SELECT title FROM artist_top_tracks WHERE artist_id = a.id UNION SELECT track FROM artist_videos WHERE artist_id = a.id AND track <> '' AND NOT hidden),
 		coalesce((SELECT external_id FROM artist_ids WHERE artist_id = a.id AND source = 'musicbrainz' AND match = 'match'), ''),
 		coalesce((SELECT external_id FROM artist_ids WHERE artist_id = a.id AND source = 'youtube' AND match = 'match'), ''),
 		array(SELECT url FROM artist_links WHERE artist_id = a.id)
-		FROM artists a WHERE id = $1`, id).Scan(&a.name, &a.hometown, &country, &latest, &upcoming, &a.tracks, &a.mbid, &a.channel, &a.linked)
+		FROM artists a WHERE id = $1`, id).Scan(&a.name, &a.hometown, &home, &latest, &upcoming, &a.tracks, &a.mbid, &a.channel, &a.linked)
 	if err != nil {
 		return a, err
 	}
-	a.places = append(strings.Split(val(a.hometown), ","), val(a.hometown), val(country))
-	for i, p := range a.places {
-		a.places[i] = place(p)
+	a.country = val(home)
+	rows, err := tx.Query(ctx, `SELECT country, code, name FROM place_regions`)
+	if err != nil {
+		return a, err
+	}
+	if a.places.regions, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (x region, err error) {
+		err = r.Scan(&x.country, &x.code, &x.name)
+		return region{country(x.country), fold(x.code), fold(x.name)}, err
+	}); err != nil {
+		return a, err
+	}
+	if err := tx.QueryRow(ctx, `SELECT array(SELECT DISTINCT country FROM artists WHERE country <> ''),
+		array(SELECT alias FROM place_aliases WHERE hometown = $1 ORDER BY alias)`, a.hometown).Scan(&a.places.countries, &a.places.aliases); err != nil {
+		return a, err
+	}
+	for i, c := range a.places.countries {
+		a.places.countries[i] = country(c)
 	}
 	for _, r := range []*string{latest, upcoming} {
 		if val(r) != "" {
@@ -188,6 +193,8 @@ type doc struct {
 	via               *string
 	extract           Extract
 	read, unreachable bool
+	local             bool // from an outlet of the act's hometown
+	reasons           []string
 }
 
 // known: an anchor ties a page to the act when the tracker has it too, or, for a label or a
@@ -202,8 +209,6 @@ func (a act) known(anchor string, confirmed []doc) bool {
 		return slices.ContainsFunc(list, func(x string) bool { return fold(x) == f || has(fold(x), f) && len(f) > 5 })
 	}
 	switch kind {
-	case "place":
-		return slices.Contains(a.places, place(value))
 	case "track":
 		return in(a.tracks)
 	case "release":
@@ -240,21 +245,38 @@ func (a act) judge(docs []doc) (unknown map[int64][]string) {
 		for i := range docs {
 			d := &docs[i]
 			kinds := map[string]bool{} // two places are one anchor
+			elsewhere := ""            // a town of the same name
+			d.reasons = []string{}
 			for _, x := range d.anchors {
-				if a.known(x, confirmed) {
-					k, _, _ := strings.Cut(x, ":")
-					if k != "place" {
-						k = x
+				if reported, ok := strings.CutPrefix(x, "place:"); ok {
+					switch f, why := a.places.match(val(a.hometown), a.country, reported, d.local); f {
+					case agrees:
+						kinds["place"] = true
+						d.reasons = append(d.reasons, "place: "+why)
+						continue
+					case conflicts:
+						elsewhere = "contradicts: " + why
 					}
-					kinds[k] = true
-				} else {
-					unknown[d.id] = append(unknown[d.id], x)
+				} else if a.known(x, confirmed) {
+					kinds[x] = true
+					d.reasons = append(d.reasons, x)
+					continue
 				}
+				unknown[d.id] = append(unknown[d.id], x)
+			}
+			if kinds["place"] {
+				elsewhere = ""
+			}
+			if linked(*d) {
+				d.reasons = append(d.reasons, "linked from the act's MusicBrainz entry")
+			}
+			if elsewhere != "" {
+				d.reasons = []string{elsewhere}
 			}
 			switch {
 			case !d.read:
 				d.match = "pending"
-			case d.unreachable || !d.names || d.several || val(d.contradicts) != "" || val(d.via) == "mb-link gone":
+			case d.unreachable || !d.names || d.several || val(d.contradicts) != "" || elsewhere != "" || val(d.via) == "mb-link gone":
 				d.match = "rejected"
 			case linked(*d) || len(kinds) >= 2:
 				d.match = "confirmed"
@@ -289,27 +311,29 @@ func rematch(ctx context.Context, tx pgx.Tx, artist int64) (unknown map[int64][]
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `SELECT id, url, match, names_artist, several_acts, contradicts, anchors, found_via, extract,
-		checked IS NOT NULL, coalesce(http_status >= 400, false) FROM artist_docs WHERE artist_id = $1 ORDER BY id`, artist)
+		checked IS NOT NULL, coalesce(http_status >= 400, false), reasons,
+		EXISTS (SELECT 1 FROM outlets o WHERE o.domain = d.outlet AND o.scope = 'local' AND $2 = ANY(o.hometowns))
+		FROM artist_docs d WHERE artist_id = $1 ORDER BY id`, artist, a.hometown)
 	if err != nil {
 		return nil, err
 	}
 	docs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (d doc, err error) {
-		err = r.Scan(&d.id, &d.url, &d.match, &d.names, &d.several, &d.contradicts, &d.anchors, &d.via, &d.extract, &d.read, &d.unreachable)
+		err = r.Scan(&d.id, &d.url, &d.match, &d.names, &d.several, &d.contradicts, &d.anchors, &d.via, &d.extract, &d.read, &d.unreachable, &d.reasons, &d.local)
 		return d, err
 	})
 	if err != nil {
 		return nil, err
 	}
-	before := map[int64]string{}
+	before := map[int64]doc{}
 	for _, d := range docs {
-		before[d.id] = d.match
+		before[d.id] = d
 	}
 	unknown = a.judge(docs)
 	tags, similar := map[string]int{}, map[string]int{}
 	spelled := map[string]string{}
 	for _, d := range docs {
-		if d.match != before[d.id] {
-			if _, err := tx.Exec(ctx, `UPDATE artist_docs SET match = $2 WHERE id = $1`, d.id, d.match); err != nil {
+		if d.match != before[d.id].match || !slices.Equal(d.reasons, before[d.id].reasons) {
+			if _, err := tx.Exec(ctx, `UPDATE artist_docs SET match = $2, reasons = $3 WHERE id = $1`, d.id, d.match, d.reasons); err != nil {
 				return nil, err
 			}
 		}
@@ -402,4 +426,45 @@ func Hash(sources []Source) *string {
 	b, _ := json.Marshal(in)
 	h := fmt.Sprintf("%x", sha256.Sum256(b))[:16]
 	return &h
+}
+
+// Rejudge judges the pages of every act again, for when the rules or the places have
+// changed; how many pages came out differently.
+func Rejudge(ctx context.Context, db *pgxpool.Pool) (changed int, err error) {
+	rows, err := db.Query(ctx, `SELECT DISTINCT artist_id FROM artist_docs WHERE checked IS NOT NULL ORDER BY 1`)
+	if err != nil {
+		return 0, err
+	}
+	acts, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return 0, err
+	}
+	const matches = `SELECT array(SELECT id || match FROM artist_docs WHERE artist_id = $1 ORDER BY id)`
+	for _, id := range acts {
+		if err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+			// locked first, so that what is counted is only what this changes
+			if _, err := tx.Exec(ctx, `SELECT 1 FROM artists WHERE id = $1 FOR NO KEY UPDATE`, id); err != nil {
+				return err
+			}
+			var before, after []string
+			if err := tx.QueryRow(ctx, matches, id).Scan(&before); err != nil {
+				return err
+			}
+			if err := Rematch(ctx, tx, id); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(ctx, matches, id).Scan(&after); err != nil {
+				return err
+			}
+			for i := range before {
+				if before[i] != after[i] {
+					changed++
+				}
+			}
+			return nil
+		}); err != nil {
+			return changed, err
+		}
+	}
+	return changed, nil
 }

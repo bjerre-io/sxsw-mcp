@@ -56,23 +56,22 @@ func TestCheck(t *testing.T) {
 }
 
 func TestJudge(t *testing.T) {
-	a := act{name: "gash", places: []string{"eau claire", "wi", "usa"}, tracks: []string{"Soft Landing"}, linked: []string{"https://gash.example/"}}
+	a := act{name: "gash", hometown: p("Eau Claire, WI"), country: "USA", places: places(), tracks: []string{"Soft Landing"}, linked: []string{"https://gash.example/"}}
 	page := func(id int64, url string, anchors ...string) doc {
 		return doc{id: id, url: url, names: true, read: true, anchors: anchors, extract: Extract{Claims: []Claim{{"label", "signed to Angel Tapes"}}}}
 	}
 	docs := []doc{
-		page(1, "https://one.example/a", "place:Eau Claire, WI"),                      // not as the tracker has it
-		page(2, "https://two.example/a", "place:Eau Claire", "track:Soft Landing"),    // two anchors
-		page(3, "https://three.example/a", "place:Eau Claire", "place:United States"), // two places are one
-		page(4, "https://four.example/a", "label:Angel Tapes"),                        // learned
-		page(5, "https://five.example/a"),                                             // the name only
-		page(6, "https://gash.example/"),                                              // its own page
-		page(7, "https://seven.example/a", "place:Portland, OR"),                      // somewhere else
-		page(8, "https://eight.example/a", "place:Eau Claire", "track:Soft Landing"),  // several acts
-		page(9, "https://nine.example/a", "place:Eau Claire", "label:Angel Tapes"),    // one known, one learned
-		{id: 10, url: "https://ten.example/a", anchors: []string{"place:Eau Claire"}}, // not read
+		page(1, "https://one.example/a", "place:Eau Claire, WI"),
+		page(2, "https://two.example/a", "place:Eau Claire, Wisconsin", "track:Soft Landing"),      // two anchors
+		page(3, "https://three.example/a", "place:Eau Claire, USA", "place:Eau Claire, Wisconsin"), // two places are one
+		page(4, "https://four.example/a", "label:Angel Tapes"),                                     // learned
+		page(5, "https://five.example/a"),                                                          // the name only
+		page(6, "https://gash.example/"),                                                           // its own page
+		page(7, "https://seven.example/a", "place:Portland, OR"),                                   // somewhere else
+		page(8, "https://eight.example/a", "place:Eau Claire, Wisconsin", "track:Soft Landing"),    // several acts
+		page(9, "https://nine.example/a", "place:Eau Claire, Wisconsin", "label:Angel Tapes"),      // one known, one learned
+		{id: 10, url: "https://ten.example/a", anchors: []string{"place:Eau Claire, Wisconsin"}},   // not read
 	}
-	a.places = append(a.places, "eau claire wi")
 	docs[7].several = true
 	unknown := a.judge(docs)
 	want := []string{"probable", "confirmed", "probable", "probable", "rejected", "confirmed", "rejected", "rejected", "confirmed", "pending"}

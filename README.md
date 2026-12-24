@@ -36,7 +36,8 @@ Artist insights (design: docver set `sxsw-artist-insights`):
   extracted claims, never the text of a page (`internal/research`). `research_todo` (read):
   the artists due, with what a page can be checked against and their hometown's outlets.
   `record_research` (write): the pages read for one artist. A page counts with the act's name
-  and an anchor the tracker knows too (place, track, release, ...); two anchors or a link from
+  and an anchor the tracker knows too (place, track, release, ...; places are compared by city,
+  region and country with `place_regions` and the hand-kept `place_aliases`); two anchors or a link from
   the act's MusicBrainz entry make it `confirmed`, one `probable`, none `rejected`. Labels and
   members are anchors once two confirmed pages agree on them. `record_summary` (write): refused
   unless every sentence cites a stored page and has no name, number or quote those pages'
