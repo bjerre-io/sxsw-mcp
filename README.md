@@ -169,9 +169,11 @@ For the web app (sxsw-web). It's off unless `API_PREFIX` is set (the fleet uses
 
 Under `/v1/me` everything belongs to the token's `sub`; a `sub` in a body or query is
 ignored, and another person's list answers 404, as one that doesn't exist. The read
-groups are enough. Tables: `lists`, `list_items`, `list_positions`, `ratings`.
+groups are enough. Tables: `lists`, `list_items`, `list_positions`, `ratings`, `crews`,
+`crew_members`, `crew_invites`.
 - `GET /v1/me/lists`: `lists`, the last used first: `id`, `year`, `mode`, `name`,
-  `filter`, `count`, `rated`, `position` (the item the person was on, or null), `index`
+  `filter`, `count`, `rated`, `mine`, `shared`, `by` (the owner's name in the crew, or
+  null), `position` (the item the person was on, or null), `index`
   (its place, 1 first), `created`, `updated`, `opened`.
 - `POST /v1/me/lists` `{year, mode, filter: {genre, style, listed, none, q}, name}`:
   saves what matches now, in the default order of `/v1/items`; 201 `{id}`. 400 when
@@ -182,8 +184,21 @@ groups are enough. Tables: `lists`, `list_items`, `list_positions`, `ratings`.
   mode and year, put at the end), `order` (every id of the list, once) and `position`
   (an id), applied in that order, all or nothing; 204. 409 when `order` or `position`
   doesn't fit the list (it was changed on another device: read it again). A place on a
-  removed item moves to the next one.
-- `DELETE /v1/me/lists/{id}`: the list is gone (204); the ratings of its items stay.
+  removed item moves to the next one. `shared` (true or false, the owner only) opens
+  the list to the owner's crew: its members see and edit the same items and order, each
+  with their own `position` and `rated`.
+- `DELETE /v1/me/lists/{id}`: the list is gone (204); the ratings of its items stay. 403 for
+  a crew member who isn't its owner.
+- `GET /v1/me/crew`: `crew`, or null: `id`, `name`, `created`, `members` (`name`, `you`,
+  `joined`), `invites` (how many unused). A person is in one crew at most.
+- `POST /v1/me/crew` `{name, as}`: makes one; `as` is what the others see. 204, 409 for
+  someone in a crew. `DELETE` leaves it: the person's lists are private again, the others'
+  are gone for them, their unused invites stop working; the last one ends the crew.
+- `POST /v1/me/crew/invites`: 201 `{token, expires}`, single use, 7 days; only its hash is
+  kept, so it is shown once. `DELETE` withdraws the crew's unused ones.
+- `POST /v1/me/crew/look` `{token}`: `crew`, `from`, `members`, `expires`, without using
+  it. `POST /v1/me/crew/join` `{token, as}`: joins (204). Both 404 when the token was
+  used, has expired or never existed. Tokens go in bodies only, so that no log has them.
 - `PUT /v1/me/ratings/{kind}/{id}` `{triage, stars, note}`: the whole rating (`kind`
   artist, film or speaker; `triage` must, maybe or skip; `stars` 1-5 and `note`
   optional). `DELETE` clears it (204).

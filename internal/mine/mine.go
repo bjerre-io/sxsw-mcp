@@ -1,6 +1,7 @@
 // Package mine holds what belongs to one signed-in person in the web app: their lists
-// and their ratings. Every function takes the person (sub, from the verified token) and
-// reaches only that person's rows. Design: docver set sxsw-web, spec/design.md "Lists"
+// and their ratings, and the crew they share lists with (crew.go). Every function takes
+// the person (sub, from the verified token) and reaches only that person's rows and the
+// lists shared with their crew. Design: docver set sxsw-web, spec/design.md "Lists"
 // and "Ratings", changes/first-version.md "Ratings and lists, ready for two people".
 package mine
 
@@ -34,6 +35,9 @@ type List struct {
 	Filter items.Filter `json:"filter"`
 	Count  int          `json:"count"`
 	Rated  int          `json:"rated"`
+	Mine   bool         `json:"mine"`   // else another member's, shared with the crew
+	Shared bool         `json:"shared"` // the crew can open and edit it
+	By     *string      `json:"by"`     // what the crew calls the owner; null when not shared
 	// Position is the item the person was last on, and Index its place (1 first);
 	// null until they have opened one.
 	Position *int64    `json:"position"`
@@ -57,22 +61,28 @@ type stored struct {
 	Removed []int64 `json:"removed,omitempty"`
 }
 
+// open: the lists l that the person $1 can open, their own and their crew's. Changes
+// other than deleting and sharing have the same rule.
+const open = `(l.sub = $1 OR l.crew_id = (SELECT crew_id FROM crew_members WHERE sub = $1))`
+
 const listSQL = `
 	SELECT l.id, l.year, l.mode, l.name, l.filter,
 	       (SELECT count(*) FROM list_items WHERE list_id = l.id),
-	       (SELECT count(*) FROM list_items i JOIN ratings r ON r.item_id = i.item_id AND r.sub = l.sub
+	       (SELECT count(*) FROM list_items i JOIN ratings r ON r.item_id = i.item_id AND r.sub = $1
 	          AND r.kind = CASE l.mode WHEN 'music' THEN 'artist' WHEN 'films' THEN 'film' ELSE 'speaker' END
 	        WHERE i.list_id = l.id),
+	       l.sub = $1, l.crew_id IS NOT NULL,
+	       (SELECT display_name FROM crew_members m WHERE m.crew_id = l.crew_id AND m.sub = l.sub),
 	       p.item_id, (SELECT rank FROM list_items WHERE list_id = l.id AND item_id = p.item_id),
 	       l.created, l.updated, greatest(l.updated, p.updated) AS opened
-	FROM lists l LEFT JOIN list_positions p ON p.list_id = l.id AND p.sub = l.sub
-	WHERE l.sub = $1`
+	FROM lists l LEFT JOIN list_positions p ON p.list_id = l.id AND p.sub = $1
+	WHERE ` + open
 
 func scan(row pgx.Row) (List, stored, error) {
 	var l List
 	var s stored
 	var filter []byte
-	if err := row.Scan(&l.ID, &l.Year, &l.Mode, &l.Name, &filter, &l.Count, &l.Rated, &l.Position, &l.Index,
+	if err := row.Scan(&l.ID, &l.Year, &l.Mode, &l.Name, &filter, &l.Count, &l.Rated, &l.Mine, &l.Shared, &l.By, &l.Position, &l.Index,
 		&l.Created, &l.Updated, &l.Opened); err != nil {
 		return l, s, err
 	}
@@ -81,7 +91,7 @@ func scan(row pgx.Row) (List, stored, error) {
 	return l, s, err
 }
 
-// Lists returns the person's lists, the last used first.
+// Lists returns the person's lists and those shared with them, the last used first.
 func Lists(ctx context.Context, tx pgx.Tx, sub string) ([]List, error) {
 	rows, err := tx.Query(ctx, listSQL+` ORDER BY opened DESC, l.id DESC`, sub)
 	if err != nil {
@@ -99,7 +109,7 @@ func Lists(ctx context.Context, tx pgx.Tx, sub string) ([]List, error) {
 	return out, rows.Err()
 }
 
-// Get returns one of the person's lists with its items.
+// Get returns a list the person can open, with its items and their own ratings of them.
 func Get(ctx context.Context, tx pgx.Tx, sub string, id int64) (*Full, error) {
 	l, s, err := scan(tx.QueryRow(ctx, listSQL+` AND l.id = $2`, sub, id))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -182,18 +192,32 @@ type Change struct {
 	// Order is the whole new order: every item of the list, once.
 	Order    []int64 `json:"order"`
 	Position *int64  `json:"position"`
+	Shared   *bool   `json:"shared"` // with the owner's crew; the owner only
 }
 
-// Update applies a change to one of the person's lists.
+// Update applies a change to a list the person can open.
 func Update(ctx context.Context, tx pgx.Tx, sub string, id int64, c Change) error {
-	if c.Name == nil && c.Remove == nil && c.Add == nil && c.Order == nil && c.Position == nil {
-		return items.Invalid("want name, order, remove, add or position")
+	if c.Name == nil && c.Remove == nil && c.Add == nil && c.Order == nil && c.Position == nil && c.Shared == nil {
+		return items.Invalid("want name, order, remove, add, position or shared")
 	}
 	var year int
 	var mode string
 	var filter []byte
-	// The lock makes changes from two devices follow each other.
-	err := tx.QueryRow(ctx, `SELECT year, mode, filter FROM lists WHERE id = $1 AND sub = $2 FOR UPDATE`, id, sub).Scan(&year, &mode, &filter)
+	var own bool
+	// The crew before the list, as in Leave, or the two could wait for each other. Locked,
+	// so that a list can't stay shared by someone who is just leaving.
+	var crew *int64
+	var noCrew error
+	if c.Shared != nil && *c.Shared {
+		id, err := lockMine(ctx, tx, sub)
+		if noCrew = err; err != nil && !errors.As(err, new(Conflict)) {
+			return err
+		}
+		crew = &id
+	}
+	// The lock makes changes from two devices or people follow each other.
+	err := tx.QueryRow(ctx, `SELECT year, mode, filter, sub = $1 FROM lists l WHERE id = $2 AND `+open+` FOR UPDATE`, sub, id).
+		Scan(&year, &mode, &filter, &own)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -214,6 +238,17 @@ func Update(ctx context.Context, tx pgx.Tx, sub string, id int64, c Change) erro
 	}
 	now := slices.Clone(before)
 
+	if c.Shared != nil {
+		if !own {
+			return Forbidden("only its owner can share a list or stop sharing it")
+		}
+		if noCrew != nil {
+			return noCrew
+		}
+		if _, err := tx.Exec(ctx, `UPDATE lists SET crew_id = $2 WHERE id = $1`, id, crew); err != nil {
+			return err
+		}
+	}
 	if c.Name != nil {
 		name := strings.TrimSpace(*c.Name)
 		if err := checkName(name); err != nil {
@@ -286,14 +321,21 @@ func Update(ctx context.Context, tx pgx.Tx, sub string, id int64, c Change) erro
 	return nil
 }
 
-// Delete removes one of the person's lists with its items and places. Ratings belong to
-// the items, not to a list, and stay.
+// Delete removes one of the person's own lists with its items and places. Ratings belong
+// to the items, not to a list, and stay.
 func Delete(ctx context.Context, tx pgx.Tx, sub string, id int64) error {
 	tag, err := tx.Exec(ctx, `DELETE FROM lists WHERE id = $1 AND sub = $2`, id, sub)
-	if err == nil && tag.RowsAffected() == 0 {
-		return ErrNotFound
+	if err != nil || tag.RowsAffected() > 0 {
+		return err
 	}
-	return err
+	var shared bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM lists l WHERE id = $2 AND `+open+`)`, sub, id).Scan(&shared); err != nil {
+		return err
+	}
+	if shared {
+		return Forbidden("only its owner can delete a list")
+	}
+	return ErrNotFound
 }
 
 // movePositions moves the places that were on a removed item to the next item that is

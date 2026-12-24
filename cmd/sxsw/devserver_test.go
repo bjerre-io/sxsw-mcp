@@ -70,7 +70,8 @@ func TestDevServer(t *testing.T) {
 		}
 	}
 	control.HandleFunc("POST /reset", func(w http.ResponseWriter, r *http.Request) {
-		exec(w, r, `WITH a AS (DELETE FROM lists WHERE sub LIKE '%-' || $1) DELETE FROM ratings WHERE sub LIKE '%-' || $1`, r.FormValue("who"))
+		exec(w, r, `WITH a AS (DELETE FROM lists WHERE sub LIKE '%-' || $1),
+			c AS (DELETE FROM crews WHERE created_by LIKE '%-' || $1) DELETE FROM ratings WHERE sub LIKE '%-' || $1`, r.FormValue("who"))
 	})
 	control.HandleFunc("POST /announce", func(w http.ResponseWriter, r *http.Request) {
 		exec(w, r, `INSERT INTO artists (year, name, genre, source) VALUES (2025, $1, 'Dream Pop', 'announced')`, r.FormValue("name"))

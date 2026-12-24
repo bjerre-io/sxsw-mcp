@@ -39,6 +39,7 @@ func (a *API) me(w http.ResponseWriter, r *http.Request, write bool, f func(ctx 
 	}
 	var invalid items.Invalid
 	var conflict mine.Conflict
+	var forbidden mine.Forbidden
 	switch {
 	case err == nil:
 		return true
@@ -46,6 +47,10 @@ func (a *API) me(w http.ResponseWriter, r *http.Request, write bool, f func(ctx 
 		writeErr(w, http.StatusBadRequest, "invalid_request", invalid.Error())
 	case errors.As(err, &conflict):
 		writeErr(w, http.StatusConflict, "conflict", conflict.Error())
+	case errors.As(err, &forbidden):
+		writeErr(w, http.StatusForbidden, "forbidden", forbidden.Error())
+	case errors.Is(err, mine.ErrInvite):
+		writeErr(w, http.StatusNotFound, "not_found", mine.ErrInvite.Error())
 	case errors.Is(err, mine.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "not_found", "no such list or item")
 	default:
@@ -115,8 +120,8 @@ func (a *API) myList(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// PATCH /v1/me/lists/{id} {name, remove, add, order, position}: see mine.Change. 204;
-// 409 when the order or position doesn't fit the list as it is now.
+// PATCH /v1/me/lists/{id} {name, remove, add, order, position, shared}: see mine.Change.
+// 204; 409 when the order or position doesn't fit the list as it is now.
 func (a *API) changeList(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
