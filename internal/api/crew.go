@@ -166,3 +166,34 @@ func (a *API) waitingList(w http.ResponseWriter, r *http.Request) {
 		writeOwn(w, http.StatusCreated, map[string]any{"id": id})
 	}
 }
+
+// GET /v1/me/crew/session: what the crew listens to together now, or null.
+func (a *API) session(w http.ResponseWriter, r *http.Request) {
+	var out *mine.Session
+	if a.me(w, r, false, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
+		out, err = mine.CrewSession(ctx, tx, sub)
+		return err
+	}) {
+		writeOwn(w, http.StatusOK, map[string]any{"session": out})
+	}
+}
+
+// PUT /v1/me/crew/session {year, mode, item_id, take}: moves the session the person
+// leads; with take, starts one or takes it over. 409 for who doesn't lead.
+func (a *API) lead(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Year int
+		Mode string
+		Item int64 `json:"item_id"`
+		Take bool
+	}
+	if !body(w, r, &b) {
+		return
+	}
+	a.change(w, r, func(ctx context.Context, tx pgx.Tx, sub string) error {
+		return mine.Lead(ctx, tx, sub, b.Year, b.Mode, b.Item, b.Take)
+	})
+}
+
+// DELETE /v1/me/crew/session: ends it; 409 while somebody else leads.
+func (a *API) endSession(w http.ResponseWriter, r *http.Request) { a.change(w, r, mine.EndSession) }

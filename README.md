@@ -177,7 +177,7 @@ For the web app (sxsw-web). It's off unless `API_PREFIX` is set (the fleet uses
 Under `/v1/me` everything belongs to the token's `sub`; a `sub` in a body or query is
 ignored, and another person's list answers 404, as one that doesn't exist. The read
 groups are enough. Tables: `lists`, `list_items`, `list_positions`, `ratings`, `crews`,
-`crew_members`, `crew_invites`, `crew_decisions`.
+`crew_members`, `crew_invites`, `crew_decisions`, `crew_sessions`.
 - `GET /v1/me/lists`: `lists`, the last used first: `id`, `year`, `mode`, `name`,
   `filter`, `count`, `rated`, `mine`, `shared`, `by` (the owner's name in the crew, or
   null), `position` (the item the person was on, or null), `index`
@@ -227,6 +227,12 @@ groups are enough. Tables: `lists`, `list_items`, `list_positions`, `ratings`, `
 - `PUT /v1/me/crew/decisions/{kind}/{id}` `{triage, note}`: settles an item (204); nobody's
   rating changes. 409 unless everyone rated it, and not alike. `changed` in a decision: a
   triage is not what it was then. `DELETE` takes it back.
+- `GET /v1/me/crew/session`: `session`, what the crew listens to together now, or null:
+  `leader`, `you` (whether the person leads), `year`, `mode`, `item`, and how many of the
+  `members` have `rated` it, never what. Over when it has not moved for two hours, or when
+  the leader leaves the crew.
+- `PUT /v1/me/crew/session` `{year, mode, item_id, take}`: moves the session the person leads
+  (204); with `take`, starts one or takes over. 409 for who doesn't lead. `DELETE` ends it.
 - `GET /v1/me/showcases?year=&of=me|crew`: `showcases`, the parties with at least two acts on
   their `lineup`, by night, best first. `standing`: `score` (the mean of the best three acts:
   must 2, maybe 1, skip 0; null with fewer than two that count), `musts`, `counted` of
