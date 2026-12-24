@@ -33,7 +33,7 @@ std::string deezerError(const json& body) {
   return "other: error";
 }
 
-std::vector<Candidate> deezerCandidates(const json& body) {
+std::vector<Candidate> deezerCandidates(const json& body, const std::string& artistId) {
   std::vector<Candidate> out;
   if (!body.is_object() || !body.contains("data") || !body["data"].is_array()) return out;
   std::set<std::string> seen;
@@ -46,6 +46,9 @@ std::vector<Candidate> deezerCandidates(const json& body) {
     double duration = t.contains("duration") && t["duration"].is_number() ? t["duration"].get<double>() : 0;
     if (id.empty() || title.empty() || preview.empty() || duration < kMinSeconds || skippedTitle(title)) continue;
     if (!t.value("readable", true)) continue;
+    if (!artistId.empty() && t.contains("artist") && t["artist"].is_object() && t["artist"].contains("id") &&
+        idString(t["artist"]["id"]) != artistId)
+      continue;
     if (!seen.insert(id).second) continue;
     out.push_back({"deezer", id, title, preview});
   }

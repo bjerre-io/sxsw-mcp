@@ -133,7 +133,7 @@ Worker::Outcome Worker::artist(const json& a, int year) {
   if (!deezerId.empty()) {
     auto top = deezerTop(deezerId);
     if (!top) return Outcome::Error;
-    cands = deezerCandidates(*top);
+    cands = deezerCandidates(*top, deezerId);
   } else {
     std::set<std::string> taken;
     for (auto& t : topTracks) {

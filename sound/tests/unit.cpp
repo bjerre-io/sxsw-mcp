@@ -77,6 +77,14 @@ static void testDeezer() {
   CHECK(deezerError(json{{"error", {{"message", "no data"}, {"code", 800}}}}).starts_with("other"));
   CHECK(deezerError(body) == "none");
   CHECK(deezerCandidates(json{{"error", {{"code", 4}}}}).empty());
+  // A guest appearance (main artist someone else) is skipped when the artist is known.
+  json guest = {{"data",
+                 {{{"id", 1}, {"title", "BIG DOG"}, {"duration", 180}, {"preview", "https://p/1"}, {"artist", {{"id", 2527}}}},
+                  {{"id", 2}, {"title", "Bad News"}, {"duration", 180}, {"preview", "https://p/2"}, {"artist", {{"id", 180807067}}}},
+                  {{"id", 3}, {"title", "Sexy"}, {"duration", 180}, {"preview", "https://p/3"}}}}};
+  auto g = deezerCandidates(guest, "180807067");
+  CHECK(g.size() == 2 && g[0].trackId == "2" && g[1].trackId == "3");  // no artist field: kept
+  CHECK(deezerCandidates(guest).size() == 3);                            // no artist id: unchanged
 }
 
 static json itunes(std::string artist, std::string track, long long id, std::string preview = "https://a/p.m4a",

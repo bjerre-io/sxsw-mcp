@@ -439,11 +439,17 @@ func (r *runner) sharedTrack(ctx context.Context, dzID, mbid string) (bool, erro
 	return false, nil
 }
 
-// deezerTop: the Deezer artist's top tracks, most played first.
+// deezerTop: the Deezer artist's own top tracks, most played first. Deezer lists guest
+// appearances too (Buddy Red on T.I.'s "BIG DOG"); a track whose main artist is
+// someone else is left out, as the sound worker leaves it out of its clips, so the
+// sound due rule (tracks_changed) and YouTube's track matching see the same list.
 func (r *runner) deezerTop(ctx context.Context, dzID string) ([]string, error) {
 	var top struct {
 		Data []struct {
-			Title string `json:"title"`
+			Title  string `json:"title"`
+			Artist *struct {
+				ID json.Number `json:"id"`
+			} `json:"artist"`
 		} `json:"data"`
 	}
 	if err := r.get(ctx, fmt.Sprintf("%s/artist/%s/top?limit=10", r.cfg.Deezer, dzID), false, &top); err != nil {
@@ -451,6 +457,9 @@ func (r *runner) deezerTop(ctx context.Context, dzID string) ([]string, error) {
 	}
 	var out []string
 	for _, x := range top.Data {
+		if x.Artist != nil && x.Artist.ID != "" && x.Artist.ID.String() != dzID {
+			continue
+		}
 		out = append(out, x.Title)
 	}
 	return out, nil

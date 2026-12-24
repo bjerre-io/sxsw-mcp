@@ -65,7 +65,8 @@ func fakes(t *testing.T) (*httptest.Server, *httptest.Server) {
 		case r.URL.Path == "/artist/777":
 			js(w, map[string]any{"id": 777, "name": "Black Nylon", "nb_fan": 40})
 		case r.URL.Path == "/artist/777/top":
-			js(w, map[string]any{"data": []any{map[string]any{"title": "Nylon Song"}}})
+			js(w, map[string]any{"data": []any{map[string]any{"title": "Nylon Song", "artist": map[string]any{"id": 777}},
+				map[string]any{"title": "Guest Spot", "artist": map[string]any{"id": 2527}}}}) // another act's track
 		case r.URL.Path == "/artist/55/top":
 			js(w, map[string]any{"data": []any{map[string]any{"title": "Song One (Radio Edit)"}, map[string]any{"title": "song one"}}})
 		case r.URL.Path == "/search/artist" && q == "Two Tracks":
@@ -118,6 +119,17 @@ func TestRun(t *testing.T) {
 	}
 	if sum.Artists != 9 || sum.Errors != 2 || sum.Kept != 2 || sum.Snapshots != 2 || sum.TopTracks != 2 {
 		t.Fatalf("summary: %+v", sum)
+	}
+	var tops []string
+	trows, _ := pool.Query(ctx, `SELECT t.title FROM artist_top_tracks t JOIN artists a ON a.id = t.artist_id
+		WHERE a.name = 'Black Nylon.' AND t.source = 'deezer' ORDER BY t.rank`)
+	for trows.Next() {
+		var s string
+		trows.Scan(&s)
+		tops = append(tops, s)
+	}
+	if strings.Join(tops, "|") != "Nylon Song" {
+		t.Errorf("Black Nylon. top tracks = %q, want only its own (a guest appearance left out)", tops)
 	}
 	got := map[string]string{}
 	rows, _ := pool.Query(ctx, `SELECT a.name || '/' || i.source, i.match || ' ' || coalesce(i.how, '') || ' ' || coalesce(i.external_id, '')
