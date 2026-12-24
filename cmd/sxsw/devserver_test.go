@@ -1,0 +1,186 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/signal"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/bjerre-io/sxsw-mcp/internal/enrich"
+	"github.com/bjerre-io/sxsw-mcp/internal/pgtest"
+	"github.com/bjerre-io/sxsw-mcp/internal/sound"
+	"github.com/bjerre-io/sxsw-mcp/internal/store"
+)
+
+// TestDevServer is not a test: with SXSW_DEVSERVER=<file> it runs a whole backend for
+// sxsw-web's development and end-to-end tests until it's interrupted: a throwaway
+// PostgreSQL with made-up data, this server, and a stand-in for Rauthy that signs in
+// whoever you pick (people below). The file gets their URLs:
+//
+//	{"api": "http://127.0.0.1:…/sxsw/api", "issuer": "http://127.0.0.1:…/", "control": "http://127.0.0.1:…"}
+//
+// control: POST /reset forgets all lists, ratings and added acts; POST
+// /announce?name=… adds an act to 2027.
+func TestDevServer(t *testing.T) {
+	out := os.Getenv("SXSW_DEVSERVER")
+	if out == "" {
+		t.Skip("SXSW_DEVSERVER is not set")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	pool, err := store.Open(ctx, pgtest.Start(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := pool.Exec(ctx, devData); err != nil {
+		t.Fatal(err)
+	}
+
+	issuer := devIssuer(t)
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	mux, err := newMux(ctx, log, pool, config{
+		public: public, issuer: issuer.URL + "/", jwksURL: issuer.URL + "/certs",
+		readGroups: []string{"sxsw"}, writeGroups: []string{"sxsw-write"},
+		apiPrefix: "/sxsw/api", apiAudience: "sxsw-web",
+		enrich: &enrich.Background{Pool: pool, Cfg: enrich.Defaults("dev", "", log)}, sound: &sound.Service{DB: pool, Log: log, Ctx: ctx},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	control := http.NewServeMux()
+	exec := func(w http.ResponseWriter, r *http.Request, sql string, args ...any) {
+		if _, err := pool.Exec(r.Context(), sql, args...); err != nil {
+			http.Error(w, err.Error(), 500)
+		}
+	}
+	control.HandleFunc("POST /reset", func(w http.ResponseWriter, r *http.Request) {
+		exec(w, r, `WITH a AS (DELETE FROM lists), b AS (DELETE FROM ratings) DELETE FROM artists WHERE source = 'announced'`)
+	})
+	control.HandleFunc("POST /announce", func(w http.ResponseWriter, r *http.Request) {
+		exec(w, r, `INSERT INTO artists (year, name, genre, source) VALUES (2027, $1, 'Dream Pop', 'announced')`, r.FormValue("name"))
+	})
+	ctl := httptest.NewServer(control)
+	defer ctl.Close()
+
+	b, _ := json.Marshal(map[string]string{"api": srv.URL + "/sxsw/api", "issuer": issuer.URL + "/", "control": ctl.URL})
+	if err := os.WriteFile(out, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(out)
+	fmt.Println(string(b))
+	<-ctx.Done()
+}
+
+// The people of the stand-in issuer. Kim's tokens run out at once, so that every
+// request has to refresh them; Olga isn't in the group.
+var people = map[string]struct {
+	name   string
+	groups []string
+	life   time.Duration
+}{
+	"ann":  {"Ann Example", []string{"sxsw", "sxsw-write"}, 15 * time.Minute},
+	"ben":  {"Ben Example", []string{"sxsw"}, 15 * time.Minute},
+	"kim":  {"Kim Example", []string{"sxsw"}, 30 * time.Second},
+	"olga": {"Olga Example", []string{"other"}, 15 * time.Minute},
+}
+
+// devIssuer speaks enough OpenID Connect for the app: discovery, a sign-in page with a
+// link per person, the token endpoint (code with PKCE, refresh) and the keys.
+func devIssuer(t *testing.T) *httptest.Server {
+	type grant struct{ person, nonce, challenge string }
+	var mu sync.Mutex
+	codes, refresh := map[string]grant{}, map[string]grant{}
+	n := 0
+	var srv *httptest.Server
+	mux := http.NewServeMux()
+	reply := func(w http.ResponseWriter, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(v)
+	}
+	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, map[string]string{"issuer": srv.URL + "/", "authorization_endpoint": srv.URL + "/authorize",
+			"token_endpoint": srv.URL + "/token", "jwks_uri": srv.URL + "/certs", "end_session_endpoint": srv.URL + "/logout"})
+	})
+	mux.HandleFunc("GET /certs", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, map[string]any{"keys": []any{rsaJWK(&key.PublicKey, "k1")}})
+	})
+	mux.HandleFunc("GET /authorize", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		back, err := url.Parse(q.Get("redirect_uri"))
+		if err != nil || q.Get("client_id") != "sxsw-web" || q.Get("code_challenge_method") != "S256" {
+			http.Error(w, "bad request", 400)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		io.WriteString(w, "<!doctype html><meta name=viewport content='width=device-width'><h1>Development sign-in</h1>")
+		mu.Lock()
+		defer mu.Unlock()
+		for _, p := range []string{"ann", "ben", "kim", "olga"} {
+			n++
+			code := fmt.Sprintf("code-%d", n)
+			codes[code] = grant{p, q.Get("nonce"), q.Get("code_challenge")}
+			b := *back
+			b.RawQuery = url.Values{"code": {code}, "state": {q.Get("state")}}.Encode()
+			fmt.Fprintf(w, "<p><a href=%q>%s</a></p>", strings.ReplaceAll(b.String(), "&", "&amp;"), people[p].name)
+		}
+	})
+	mux.HandleFunc("GET /logout", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "signed out") })
+	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		var g grant
+		var ok bool
+		switch r.FormValue("grant_type") {
+		case "authorization_code":
+			g, ok = codes[r.FormValue("code")]
+			delete(codes, r.FormValue("code"))
+			ok = ok && s256(r.FormValue("code_verifier")) == g.challenge
+		case "refresh_token":
+			g, ok = refresh[r.FormValue("refresh_token")]
+		}
+		if id, _, basic := r.BasicAuth(); !ok || !basic || id != "sxsw-web" {
+			http.Error(w, `{"error":"invalid_grant"}`, 400)
+			return
+		}
+		p := people[g.person]
+		now := time.Now()
+		sign := func(typ string, exp time.Time) string {
+			c := jwt.MapClaims{"iss": srv.URL + "/", "aud": "sxsw-web", "azp": "sxsw-web", "sub": g.person, "typ": typ,
+				"email": g.person + "@example.com", "name": p.name, "groups": p.groups, "iat": now.Unix(), "exp": exp.Unix()}
+			if g.nonce != "" {
+				c["nonce"] = g.nonce
+			}
+			tok := jwt.NewWithClaims(jwt.SigningMethodRS256, c)
+			tok.Header["kid"] = "k1"
+			s, err := tok.SignedString(key)
+			if err != nil {
+				panic(err)
+			}
+			return s
+		}
+		n++
+		rt := fmt.Sprintf("refresh-%d", n)
+		refresh[rt] = g
+		reply(w, map[string]any{"access_token": sign("Bearer", now.Add(p.life)), "id_token": sign("Id", now.Add(time.Hour)),
+			"refresh_token": rt, "token_type": "Bearer", "expires_in": int(p.life.Seconds())})
+	})
+	srv = httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}
