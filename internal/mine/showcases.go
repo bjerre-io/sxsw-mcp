@@ -18,6 +18,7 @@ import (
 // Bill is a party with a lineup.
 type Bill struct {
 	ID       int64   `json:"id"`
+	Year     int     `json:"year"`
 	Name     string  `json:"name"`
 	Official bool    `json:"official"`
 	Host     *string `json:"host"`
@@ -58,7 +59,7 @@ type Showcase struct {
 
 // bills reads the bills of a year with at least two acts, or with id the one.
 func bills(ctx context.Context, tx pgx.Tx, sub string, year int, id int64) ([]Bill, error) {
-	rows, err := tx.Query(ctx, `SELECT p.id, p.name, p.official, p.host, p.event_date::text,
+	rows, err := tx.Query(ctx, `SELECT p.id, p.year, p.name, p.official, p.host, p.event_date::text,
 		  to_char(p.start_time, 'HH24:MI'), to_char(p.end_time, 'HH24:MI'), p.venue, p.address, p.url,
 		  l.artist_name, to_char(l.set_time, 'HH24:MI'), l.artist_id
 		FROM parties p JOIN lineup l ON l.party_id = p.id
@@ -76,7 +77,7 @@ func bills(ctx context.Context, tx pgx.Tx, sub string, year int, id int64) ([]Bi
 		var b Bill
 		var a Act
 		var act *int64
-		if err := rows.Scan(&b.ID, &b.Name, &b.Official, &b.Host, &b.Date, &b.Start, &b.End, &b.Venue, &b.Address, &b.URL,
+		if err := rows.Scan(&b.ID, &b.Year, &b.Name, &b.Official, &b.Host, &b.Date, &b.Start, &b.End, &b.Venue, &b.Address, &b.URL,
 			&a.Name, &a.Time, &act); err != nil {
 			return nil, err
 		}
@@ -253,10 +254,6 @@ func ShowcaseList(ctx context.Context, tx pgx.Tx, sub string, id int64, what str
 	if len(ids) == 0 {
 		return 0, items.Invalid("no acts for this list")
 	}
-	var year int
-	if err := tx.QueryRow(ctx, `SELECT year FROM parties WHERE id = $1`, id).Scan(&year); err != nil {
-		return 0, err
-	}
 	var list int64
 	err = tx.QueryRow(ctx, `SELECT id FROM lists WHERE sub = $1 AND filter @> jsonb_build_object('showcase', $2::bigint, 'what', $3::text)
 		ORDER BY id DESC LIMIT 1 FOR UPDATE`, sub, id, what).Scan(&list)
@@ -267,5 +264,5 @@ func ShowcaseList(ctx context.Context, tx pgx.Tx, sub string, id int64, what str
 		return 0, err
 	}
 	name := []rune(title + strings.TrimSpace(s.Name))
-	return insert(ctx, tx, sub, year, "music", string(name[:min(200, len(name))]), stored{Fixed: true, Showcase: id, What: what}, ids)
+	return insert(ctx, tx, sub, s.Year, "music", string(name[:min(200, len(name))]), stored{Fixed: true, Showcase: id, What: what}, ids)
 }

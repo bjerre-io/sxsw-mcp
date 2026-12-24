@@ -54,6 +54,14 @@ INSERT INTO artist_videos (artist_id, video_id, kind, rank, title, how) SELECT i
 INSERT INTO artist_links (artist_id, site, url) SELECT id, s, u FROM artists,
  (VALUES ('bandcamp', 'https://kite.example/'), ('spotify', 'https://open.spotify.com/artist/kite')) v (s, u) WHERE name = 'Kite Republic';
 INSERT INTO artist_similar (artist_id, source, other_name, weight) SELECT id, 'lastfm', x, 0.7 FROM artists, (VALUES ('Cobalt Choir'), ('Glass Orchard')) v (x) WHERE name = 'Kite Republic';
+INSERT INTO parties (year, name, source, source_key, kind, official, host, event_date, start_time, venue) VALUES
+ (2027, 'Tape Hiss Night', 'dev', 'tape', 'official showcase', true, 'Tape Hiss Records', '2027-03-16', '20:00', 'The Example Bar'),
+ (2027, 'Porch Party', 'dev', 'porch', 'day party', false, NULL, '2027-03-16', '13:00', 'Somebody''s Porch'),
+ (2027, 'Late Machines', 'dev', 'late', 'official showcase', true, NULL, '2027-03-17', NULL, 'Hall B');
+INSERT INTO lineup (party_id, artist_name, set_order, set_time) SELECT p.id, a, o, t::time FROM parties p JOIN (VALUES
+ ('tape', 'Hollow Parade', 1, '20:00'), ('tape', 'Iron Marigold', 2, '21:00'), ('tape', 'Low Tide Union', 3, '22:00'), ('tape', 'The Uninvited', 4, '23:00'),
+ ('porch', 'Dusty Meridian', 1, NULL), ('porch', 'Low Tide Union', 2, NULL),
+ ('late', 'Iron Marigold', 1, NULL), ('late', 'Juniper Static', 2, NULL)) v (k, a, o, t) ON v.k = p.source_key;
 INSERT INTO films (year, title, directors, festival_section, premiere_status, theater_release_date) VALUES
  (2027, 'Paper Moons', 'R. Example', 'Narrative Spotlight', 'World Premiere', 'autumn 2027'),
  (2027, 'Tin Rivers', 'S. Example', 'Documentary Feature', NULL, NULL);
