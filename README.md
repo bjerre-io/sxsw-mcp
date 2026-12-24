@@ -170,7 +170,7 @@ For the web app (sxsw-web). It's off unless `API_PREFIX` is set (the fleet uses
 Under `/v1/me` everything belongs to the token's `sub`; a `sub` in a body or query is
 ignored, and another person's list answers 404, as one that doesn't exist. The read
 groups are enough. Tables: `lists`, `list_items`, `list_positions`, `ratings`, `crews`,
-`crew_members`, `crew_invites`.
+`crew_members`, `crew_invites`, `crew_decisions`.
 - `GET /v1/me/lists`: `lists`, the last used first: `id`, `year`, `mode`, `name`,
   `filter`, `count`, `rated`, `mine`, `shared`, `by` (the owner's name in the crew, or
   null), `position` (the item the person was on, or null), `index`
@@ -199,9 +199,26 @@ groups are enough. Tables: `lists`, `list_items`, `list_positions`, `ratings`, `
 - `POST /v1/me/crew/look` `{token}`: `crew`, `from`, `members`, `expires`, without using
   it. `POST /v1/me/crew/join` `{token, as}`: joins (204). Both 404 when the token was
   used, has expired or never existed. Tokens go in bodies only, so that no log has them.
-- `PUT /v1/me/ratings/{kind}/{id}` `{triage, stars, note}`: the whole rating (`kind`
+- `PUT /v1/me/ratings/{kind}/{id}` `{triage, stars, note, note_shared}`: the whole rating (`kind`
   artist, film or speaker; `triage` must, maybe or skip; `stars` 1-5 and `note`
-  optional). `DELETE` clears it (204).
+  optional; `note_shared` lets the crew read the note). Answers the rating, with `crew` as
+  below, or null. `DELETE` clears it (204).
+- `GET /v1/me/crew/ratings/{kind}/{id}`: `crew`, how the crew sees one item, or null:
+  `ratings` per member (`name`, `you`, `rated`, `triage`, `stars`, `note`), `group`,
+  `for_you`, `result`, `average`, `stars`, `decision`. **Until the person has rated the
+  item themselves they get only who has rated it**: the rest is null, whatever the route,
+  also that it is settled.
+- `GET /v1/me/together?year=&mode=`: `items` somebody in the crew rated, each as in
+  `/v1/items` with those fields. `group`: `agreed` (all the same, or settled), `close`
+  (one step apart), `split` (a must and a skip), `waiting` (somebody hasn't rated it), in
+  that order, then by `average` (must 2, maybe 1, skip 0; from two ratings on), stars and
+  name; what waits for the person by name only. `result` is the decision, else what all
+  gave. 409 without a crew.
+- `POST /v1/me/together/waiting` `{year, mode}`: a list of what waits for the person; 201
+  `{id}`, 400 when nothing does.
+- `PUT /v1/me/crew/decisions/{kind}/{id}` `{triage, note}`: settles an item (204); nobody's
+  rating changes. 409 unless everyone rated it, and not alike. `changed` in a decision: a
+  triage is not what it was then. `DELETE` takes it back.
 - `GET /v1/me/ratings?year=&kind=`: `ratings` with each item's `name` and `year`.
 
 Routes name their columns: no notes, sources or source keys. Responses are

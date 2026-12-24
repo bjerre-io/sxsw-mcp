@@ -68,7 +68,7 @@ func (a *API) lookInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	var out *mine.Invited
 	if a.me(w, r, false, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
-		out, err = mine.Look(ctx, tx, sub, b.Token)
+		out, err = mine.LookInvite(ctx, tx, sub, b.Token)
 		return err
 	}) {
 		writeOwn(w, http.StatusOK, out)
@@ -85,4 +85,84 @@ func (a *API) joinCrew(w http.ResponseWriter, r *http.Request) {
 	a.change(w, r, func(ctx context.Context, tx pgx.Tx, sub string) error {
 		return mine.Join(ctx, tx, sub, b.Token, b.As)
 	})
+}
+
+// GET /v1/me/crew/ratings/{kind}/{id}: how the crew sees one item; null without a crew.
+func (a *API) crewLook(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var out *mine.Look
+	if a.me(w, r, false, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
+		out, err = mine.CrewLook(ctx, tx, sub, r.PathValue("kind"), id)
+		return err
+	}) {
+		writeOwn(w, http.StatusOK, map[string]any{"crew": out})
+	}
+}
+
+// PUT /v1/me/crew/decisions/{kind}/{id} {triage, note}: the crew's decision. 204; 409
+// unless everyone has rated the item, and not alike.
+func (a *API) settle(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var b struct {
+		Triage string
+		Note   *string
+	}
+	if !body(w, r, &b) {
+		return
+	}
+	a.change(w, r, func(ctx context.Context, tx pgx.Tx, sub string) error {
+		return mine.Settle(ctx, tx, sub, r.PathValue("kind"), id, b.Triage, b.Note)
+	})
+}
+
+// DELETE /v1/me/crew/decisions/{kind}/{id}: takes the decision back; 204 also without one.
+func (a *API) unsettle(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	a.change(w, r, func(ctx context.Context, tx pgx.Tx, sub string) error {
+		return mine.Unsettle(ctx, tx, sub, r.PathValue("kind"), id)
+	})
+}
+
+// GET /v1/me/together?year=&mode=: what the crew rated, by how far it agrees.
+func (a *API) together(w http.ResponseWriter, r *http.Request) {
+	y, err := year(r)
+	if !params(w, err) {
+		return
+	}
+	mode := r.URL.Query().Get("mode")
+	var out []mine.Shared
+	if a.me(w, r, false, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
+		out, err = mine.Together(ctx, tx, sub, y, mode)
+		return err
+	}) {
+		writeOwn(w, http.StatusOK, map[string]any{"year": y, "mode": mode, "items": out})
+	}
+}
+
+// POST /v1/me/together/waiting {year, mode}: a list of what others rated and the person
+// has not. 201 {id}; 400 when nothing waits.
+func (a *API) waitingList(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Year int
+		Mode string
+	}
+	if !body(w, r, &b) {
+		return
+	}
+	var id int64
+	if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
+		id, err = mine.WaitingList(ctx, tx, sub, b.Year, b.Mode)
+		return err
+	}) {
+		writeOwn(w, http.StatusCreated, map[string]any{"id": id})
+	}
 }

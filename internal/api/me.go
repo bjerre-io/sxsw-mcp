@@ -151,8 +151,9 @@ func (a *API) deleteList(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// PUT /v1/me/ratings/{kind}/{id} {triage, stars, note}: the whole rating; stars and
-// note are optional, and left out they are cleared. Answers the rating.
+// PUT /v1/me/ratings/{kind}/{id} {triage, stars, note, note_shared}: the whole rating;
+// all but triage are optional, and left out they are cleared. Answers the rating, and as
+// crew what the others think, which the person may see from now on.
 func (a *API) rate(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -162,13 +163,21 @@ func (a *API) rate(w http.ResponseWriter, r *http.Request) {
 		Triage string  `json:"triage"`
 		Stars  *int    `json:"stars"`
 		Note   *string `json:"note"`
+		Shared bool    `json:"note_shared"`
 	}
 	if !body(w, r, &b) {
 		return
 	}
-	var out *items.Rating
+	var out struct {
+		*items.Rating
+		Crew *mine.Look `json:"crew"`
+	}
 	if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
-		out, err = mine.Rate(ctx, tx, sub, r.PathValue("kind"), id, b.Triage, b.Stars, b.Note)
+		kind := r.PathValue("kind")
+		if out.Rating, err = mine.Rate(ctx, tx, sub, kind, id, b.Triage, b.Stars, b.Note, b.Shared); err != nil {
+			return err
+		}
+		out.Crew, err = mine.CrewLook(ctx, tx, sub, kind, id)
 		return err
 	}) {
 		writeOwn(w, http.StatusOK, out)

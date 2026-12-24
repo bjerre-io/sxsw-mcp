@@ -55,10 +55,12 @@ type Full struct {
 	New   []items.Item `json:"new"`
 }
 
-// stored is lists.filter: the filter, and the items taken out by hand.
+// stored is lists.filter: the filter, the items taken out by hand, and Fixed for a list
+// that no filter made, which is offered nothing new.
 type stored struct {
 	items.Filter
 	Removed []int64 `json:"removed,omitempty"`
+	Fixed   bool    `json:"fixed,omitempty"`
 }
 
 // open: the lists l that the person $1 can open, their own and their crew's. Changes
@@ -122,6 +124,9 @@ func Get(ctx context.Context, tx pgx.Tx, sub string, id int64) (*Full, error) {
 	if f.Items, err = items.InList(ctx, tx, sub, l.Mode, id); err != nil {
 		return nil, err
 	}
+	if s.Fixed {
+		return f, nil
+	}
 	matches, err := items.Match(ctx, tx, sub, l.Year, l.Mode, l.Filter)
 	if err != nil {
 		return nil, err
@@ -157,14 +162,18 @@ func Create(ctx context.Context, tx pgx.Tx, sub string, year int, mode, name str
 	if err := checkName(name); err != nil {
 		return 0, err
 	}
-	var id int64
-	if err := tx.QueryRow(ctx, `INSERT INTO lists (sub, year, mode, name, filter) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-		sub, year, mode, name, stored{Filter: f}).Scan(&id); err != nil {
-		return 0, err
-	}
 	ids := make([]int64, len(matches))
 	for i, it := range matches {
 		ids[i] = it.ID
+	}
+	return insert(ctx, tx, sub, year, mode, name, stored{Filter: f}, ids)
+}
+
+func insert(ctx context.Context, tx pgx.Tx, sub string, year int, mode, name string, s stored, ids []int64) (int64, error) {
+	var id int64
+	if err := tx.QueryRow(ctx, `INSERT INTO lists (sub, year, mode, name, filter) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+		sub, year, mode, name, s).Scan(&id); err != nil {
+		return 0, err
 	}
 	return id, appendItems(ctx, tx, id, ids)
 }
@@ -366,8 +375,9 @@ func movePositions(ctx context.Context, tx pgx.Tx, list int64, before, now []int
 	return nil
 }
 
-// Rate sets the person's rating of an item, replacing the one before.
-func Rate(ctx context.Context, tx pgx.Tx, sub, kind string, id int64, triage string, stars *int, note *string) (*items.Rating, error) {
+// Rate sets the person's rating of an item, replacing the one before. share lets their
+// crew read the note.
+func Rate(ctx context.Context, tx pgx.Tx, sub, kind string, id int64, triage string, stars *int, note *string, share bool) (*items.Rating, error) {
 	table, ok := items.Table(kind)
 	if !ok {
 		return nil, items.Invalid("kind: want artist, film or speaker")
@@ -378,15 +388,11 @@ func Rate(ctx context.Context, tx pgx.Tx, sub, kind string, id int64, triage str
 	if stars != nil && (*stars < 1 || *stars > 5) {
 		return nil, items.Invalid("stars: want 1 to 5, or null")
 	}
-	if note != nil {
-		n := strings.TrimSpace(*note)
-		if len([]rune(n)) > 4000 {
-			return nil, items.Invalid("note: at most 4000 characters")
-		}
-		if note = &n; n == "" {
-			note = nil
-		}
+	note, err := checkNote(note)
+	if err != nil {
+		return nil, err
 	}
+	share = share && note != nil
 	var exists bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+table+` WHERE id = $1)`, id).Scan(&exists); err != nil {
 		return nil, err
@@ -394,11 +400,11 @@ func Rate(ctx context.Context, tx pgx.Tx, sub, kind string, id int64, triage str
 	if !exists {
 		return nil, ErrNotFound
 	}
-	r := &items.Rating{Triage: triage, Stars: stars, Note: note}
-	err := tx.QueryRow(ctx, `INSERT INTO ratings (sub, kind, item_id, triage, stars, note) VALUES ($1, $2, $3, $4, $5, $6)
+	r := &items.Rating{Triage: triage, Stars: stars, Note: note, NoteShared: share}
+	err = tx.QueryRow(ctx, `INSERT INTO ratings (sub, kind, item_id, triage, stars, note, note_shared) VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (sub, kind, item_id) DO UPDATE SET triage = excluded.triage, stars = excluded.stars,
-		  note = excluded.note, updated = now()
-		RETURNING updated`, sub, kind, id, triage, stars, note).Scan(&r.Updated)
+		  note = excluded.note, note_shared = excluded.note_shared, updated = now()
+		RETURNING updated`, sub, kind, id, triage, stars, note, share).Scan(&r.Updated)
 	return r, err
 }
 
@@ -427,7 +433,7 @@ func Ratings(ctx context.Context, tx pgx.Tx, sub string, year int, kind, triage 
 		return nil, items.Invalid("kind: want artist, film or speaker")
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT r.kind, r.item_id, i.name, i.year, r.triage, r.stars, r.note, r.updated
+		SELECT r.kind, r.item_id, i.name, i.year, r.triage, r.stars, r.note, r.note_shared, r.updated
 		FROM ratings r JOIN (
 		  SELECT 'artist' AS kind, id, name, year FROM artists
 		  UNION ALL SELECT 'film', id, title, year FROM films
@@ -442,7 +448,7 @@ func Ratings(ctx context.Context, tx pgx.Tx, sub string, year int, kind, triage 
 	out := []Rated{}
 	for rows.Next() {
 		var x Rated
-		if err := rows.Scan(&x.Kind, &x.ID, &x.Name, &x.Year, &x.Triage, &x.Stars, &x.Note, &x.Updated); err != nil {
+		if err := rows.Scan(&x.Kind, &x.ID, &x.Name, &x.Year, &x.Triage, &x.Stars, &x.Note, &x.NoteShared, &x.Updated); err != nil {
 			return nil, err
 		}
 		out = append(out, x)

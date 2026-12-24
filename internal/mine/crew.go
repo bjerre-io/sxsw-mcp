@@ -210,8 +210,8 @@ func Withdraw(ctx context.Context, tx pgx.Tx, sub string) error {
 
 const validInvite = ` WHERE token_hash = $1 AND used_at IS NULL AND expires > now()`
 
-// Look shows who an invite is from, without using it.
-func Look(ctx context.Context, tx pgx.Tx, sub, token string) (*Invited, error) {
+// LookInvite shows who an invite is from, without using it.
+func LookInvite(ctx context.Context, tx pgx.Tx, sub, token string) (*Invited, error) {
 	var crew int64
 	var by string
 	v := &Invited{Members: []string{}}

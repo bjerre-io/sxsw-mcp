@@ -69,10 +69,12 @@ func (f *Filter) Check(mode string) error {
 
 // Rating is a person's rating of one item.
 type Rating struct {
-	Triage  string    `json:"triage"`
-	Stars   *int      `json:"stars"`
-	Note    *string   `json:"note"`
-	Updated time.Time `json:"updated"`
+	Triage string  `json:"triage"`
+	Stars  *int    `json:"stars"`
+	Note   *string `json:"note"`
+	// NoteShared: the person's crew may read the note.
+	NoteShared bool      `json:"note_shared"`
+	Updated    time.Time `json:"updated"`
 }
 
 // Item is the short form of an artist, film or speaker.
@@ -122,7 +124,7 @@ var selects = map[string]string{
 func read(ctx context.Context, tx pgx.Tx, sub, mode, where, order string, keep func(g, listed *string) bool, args ...any) ([]Item, error) {
 	kind := kinds[mode]
 	rows, err := tx.Query(ctx, `SELECT i.id, i.name, i.shown, i.detail, i.country, i.thumbnail, i.g, i.listed,
-		  r.triage, r.stars, r.note, r.updated
+		  r.triage, r.stars, r.note, coalesce(r.note_shared, false), r.updated
 		FROM (`+selects[mode]+`) i
 		LEFT JOIN ratings r ON r.sub = $1 AND r.kind = '`+kind+`' AND r.item_id = i.id
 		WHERE `+where+` ORDER BY `+order, append([]any{sub}, args...)...)
@@ -135,13 +137,14 @@ func read(ctx context.Context, tx pgx.Tx, sub, mode, where, order string, keep f
 		var it Item
 		var g, listed, triage, note *string
 		var stars *int
+		var shared bool
 		var updated *time.Time
 		if err := rows.Scan(&it.ID, &it.Name, &it.Genre, &it.Detail, &it.Country, &it.Thumbnail, &g, &listed,
-			&triage, &stars, &note, &updated); err != nil {
+			&triage, &stars, &note, &shared, &updated); err != nil {
 			return nil, err
 		}
 		if triage != nil {
-			it.Rating = &Rating{Triage: *triage, Stars: stars, Note: note, Updated: *updated}
+			it.Rating = &Rating{Triage: *triage, Stars: stars, Note: note, NoteShared: shared, Updated: *updated}
 		}
 		if keep == nil || keep(g, listed) {
 			out = append(out, it)
@@ -184,6 +187,11 @@ func Match(ctx context.Context, tx pgx.Tx, sub string, year int, mode string, f 
 func InList(ctx context.Context, tx pgx.Tx, sub, mode string, list int64) ([]Item, error) {
 	return read(ctx, tx, sub, mode, `i.id IN (SELECT item_id FROM list_items WHERE list_id = $2)`,
 		`(SELECT rank FROM list_items WHERE list_id = $2 AND item_id = i.id)`, nil, list)
+}
+
+// ByID returns the items with these ids, by name.
+func ByID(ctx context.Context, tx pgx.Tx, sub, mode string, ids []int64) ([]Item, error) {
+	return read(ctx, tx, sub, mode, `i.id = ANY($2)`, `lower(i.name), i.id`, nil, ids)
 }
 
 // Known returns which of the ids are items of the mode in that year.
