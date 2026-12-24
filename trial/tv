@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Tries playing acts' videos on a TV through its YouTube app, paired by code
+# (docver sxsw-web, changes/first-version.md "Trial"). Run it in your own terminal:
+#   trial/tv          pair, then go through the steps
+#   trial/tv again    the next day: only with the stored pairing
+#   trial/tv forget   remove the stored pairing from this computer
+#   trial/tv dry      the same steps with a pretend TV
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+venv=${XDG_CACHE_HOME:-$HOME/.cache}/sxsw-tv-trial
+if ! "$venv/bin/python" -I -c 'import pyytlounge' 2>/dev/null; then
+	python3 -m venv "$venv"
+	"$venv/bin/pip" install -q pyytlounge==3.6.0
+fi
+exec "$venv/bin/python" -I "$here/tv.py" "$@"
