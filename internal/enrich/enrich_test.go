@@ -186,6 +186,11 @@ func TestRun(t *testing.T) {
 	}
 	var links string
 	pool.QueryRow(ctx, `SELECT string_agg(a.name || ' ' || l.site || ' ' || l.url, ', ' ORDER BY l.site) FROM artist_links l JOIN artists a ON a.id = l.artist_id`).Scan(&links)
+	var toRead string
+	pool.QueryRow(ctx, `SELECT coalesce(string_agg(url || ' ' || kind || ' ' || match || ' ' || found_via, ', ' ORDER BY url), '') FROM artist_docs`).Scan(&toRead)
+	if toRead != "https://blacknylon.bandcamp.com/ bio pending mb-link, https://www.discogs.com/artist/1 reference pending mb-link" {
+		t.Errorf("pages to read: %q", toRead)
+	}
 	if links != "Black Nylon. bandcamp https://blacknylon.bandcamp.com/, Black Nylon. spotify https://open.spotify.com/artist/new" {
 		t.Errorf("links: %s", links)
 	}

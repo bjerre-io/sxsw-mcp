@@ -220,7 +220,7 @@ func TestTools(t *testing.T) {
 	for _, x := range lt.Tools {
 		names = append(names, x.Name)
 	}
-	if strings.Join(names, ",") != "add_video,artist_sound,artist_sources,artist_videos,enrichment_status,hide_video,identity_review,lastfm_todo,list,list_parties,log_refresh,my_lists,my_ratings,query,record_lastfm,schema,search,set_artist_genre,set_artist_id,set_lineup,sounds_like,start_enrichment,upsert_ai_resource,upsert_artist,upsert_film,upsert_party,upsert_speaker,upsert_venue" {
+	if strings.Join(names, ",") != "add_video,artist_research,artist_sound,artist_sources,artist_videos,enrichment_status,hide_video,identity_review,lastfm_todo,list,list_parties,log_refresh,my_lists,my_ratings,outlets,query,record_lastfm,record_research,record_summary,research_todo,schema,search,set_artist_genre,set_artist_id,set_lineup,sounds_like,start_enrichment,upsert_ai_resource,upsert_artist,upsert_film,upsert_outlet,upsert_party,upsert_speaker,upsert_venue" {
 		t.Fatalf("tools: %v", names)
 	}
 
@@ -294,7 +294,7 @@ func TestTools(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if ps == nil || len(ps.Prompts) != 1 || ps.Prompts[0].Name != "lineup-scrape" {
+	if ps == nil || len(ps.Prompts) != 3 || ps.Prompts[2].Name != "lineup-scrape" {
 		t.Fatalf("prompts: %+v %v", ps, err)
 	}
 	gp, err := s.GetPrompt(context.Background(), &mcp.GetPromptParams{Name: "lineup-scrape"})

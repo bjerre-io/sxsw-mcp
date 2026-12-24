@@ -30,6 +30,7 @@ import (
 	"unicode"
 
 	"github.com/bjerre-io/sxsw-mcp/internal/genre"
+	"github.com/bjerre-io/sxsw-mcp/internal/research"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -517,6 +518,9 @@ func (r *runner) act(ctx context.Context, pool *pgxpool.Pool, a artist, today st
 		}
 	}
 	if err := writeLinks(ctx, pool, a.id, rels, today); err != nil {
+		return sum, false, err
+	}
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return research.Links(ctx, tx, a.id, pagesToRead(rels)) }); err != nil {
 		return sum, false, err
 	}
 	if a.dzPerson {

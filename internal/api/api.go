@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/bjerre-io/sxsw-mcp/internal/lounge"
+	"github.com/bjerre-io/sxsw-mcp/internal/research"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -41,6 +42,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/artists/{id}", a.artist)
 	mux.HandleFunc("GET /v1/artists/{id}/videos", a.artistVideos)
 	mux.HandleFunc("DELETE /v1/artists/{id}/videos/{video}", a.hideVideo)
+	mux.HandleFunc("GET /v1/artists/{id}/research", a.artistResearch)
 	mux.HandleFunc("GET /v1/films/{id}", a.film)
 	mux.HandleFunc("GET /v1/speakers/{id}", a.speaker)
 	mux.HandleFunc("GET /v1/facets", a.facets)
@@ -313,3 +315,24 @@ const videosSQL = `
 		  'duration_s', duration_s, 'published', published, 'track', track, 'how', how)
 		  ORDER BY array_position(array['sxsw','popular','live'], kind), rank), '[]')
 		FROM artist_videos WHERE artist_id = $1 AND NOT hidden`
+
+// GET /v1/artists/{id}/research: the cited summary and the pages about the act.
+func (a *API) artistResearch(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var out *research.Result
+	err := a.readTx(r.Context(), func(tx pgx.Tx) (err error) {
+		out, err = research.Read(r.Context(), tx, id, false)
+		return err
+	})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		writeErr(w, http.StatusNotFound, "not_found", "no such artist")
+	case err != nil:
+		writeErr(w, http.StatusInternalServerError, "server_error", "query failed")
+	default:
+		writeJSON(w, out)
+	}
+}

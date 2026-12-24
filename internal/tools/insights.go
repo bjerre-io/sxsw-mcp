@@ -7,6 +7,7 @@ import (
 
 	"github.com/bjerre-io/sxsw-mcp/internal/enrich"
 	"github.com/bjerre-io/sxsw-mcp/internal/genre"
+	"github.com/bjerre-io/sxsw-mcp/internal/research"
 	"github.com/bjerre-io/sxsw-mcp/internal/sound"
 
 	"github.com/jackc/pgx/v5"
@@ -112,6 +113,9 @@ func (t *Tools) ArtistSources(ctx context.Context, req *mcp.CallToolRequest, a A
 			return err
 		}
 		out["genre"] = g
+		if out["research"], err = research.Read(ctx, tx, id, false); err != nil {
+			return err
+		}
 		if f, err := sound.ReadFeatures(ctx, tx, id); err != nil {
 			return err
 		} else if f != nil {
@@ -167,7 +171,12 @@ func (t *Tools) IdentityReview(ctx context.Context, req *mcp.CallToolRequest, a 
 		if err != nil {
 			return err
 		}
-		out = map[string]any{"to_settle": rows,
+		shared, err := rowsJSON(ctx, tx, `SELECT a.name, d.url, d.title FROM artist_docs d JOIN artists a ON a.id = d.artist_id
+			WHERE a.year = $1 AND d.several_acts ORDER BY a.name, d.id`, a.Year)
+		if err != nil {
+			return err
+		}
+		out = map[string]any{"to_settle": rows, "pages_of_several_acts": shared,
 			"how": "Settle one with set_artist_id (source, match, external_id). A person's answer is kept by later runs."}
 		return nil
 	})
@@ -265,9 +274,9 @@ func (t *Tools) registerInsights(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "lastfm_todo", Annotations: ro,
 		Description: "The Last.fm routine's work list: a year's artists never looked up on Last.fm or looked up longer ago than older_than_days, with what to check the page against, and how to record each one."}, t.LastfmTodo)
 	mcp.AddTool(s, &mcp.Tool{Name: "artist_sources", Annotations: ro,
-		Description: "One artist's outside sources: identities in MusicBrainz, Last.fm, Deezer and YouTube with how sure each is, listening snapshots, tags, similar artists, YouTube links, links to other showcase acts, the chosen Discogs genre and style (genre: genre, style, source vote or person, confidence, disputed, the sources that voted, top candidates), and a sound summary (sound: status, model_set, analysed, clips, the sound line, the styles the audio suggests; artist_sound has the rest)."}, t.ArtistSources)
+		Description: "One artist's outside sources: identities in MusicBrainz, Last.fm, Deezer and YouTube with how sure each is, listening snapshots, tags, similar artists, YouTube links, links to other showcase acts, the chosen Discogs genre and style (genre: genre, style, source vote or person, confidence, disputed, the sources that voted, top candidates), and a sound summary (sound: status, model_set, analysed, clips, the sound line, the styles the audio suggests; artist_sound has the rest), and what the press says (research: the cited summary and the pages; artist_research has the claims)."}, t.ArtistSources)
 	mcp.AddTool(s, &mcp.Tool{Name: "identity_review", Annotations: ro,
-		Description: "Identities a person should settle: a year's uncertain and shared_name matches per source, with notes. Settle them with set_artist_id."}, t.IdentityReview)
+		Description: "Identities a person should settle: a year's uncertain and shared_name matches per source, with notes, and web pages that mix several acts of the name. Settle identities with set_artist_id."}, t.IdentityReview)
 	mcp.AddTool(s, &mcp.Tool{Name: "enrichment_status", Annotations: ro,
 		Description: "Whether an enrichment run (MusicBrainz/Deezer, YouTube) is going, the last runs' results, the YouTube quota used today, and sound analysis (last worker run, artists analysed, due and without a source for the latest year, a pending run request, model sets in use)."}, t.EnrichmentStatus)
 	mcp.AddTool(s, &mcp.Tool{Name: "start_enrichment",

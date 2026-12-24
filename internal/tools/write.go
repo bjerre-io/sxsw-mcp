@@ -322,6 +322,7 @@ func (t *Tools) RegisterWrite(s *mcp.Server) {
 	t.registerInsights(s)
 	t.registerVideos(s)
 	t.registerLineup(s)
+	t.registerResearch(s)
 	t.registerGenre(s)
 	t.registerSound(s)
 }

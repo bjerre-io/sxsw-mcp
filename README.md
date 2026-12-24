@@ -31,6 +31,17 @@ Artist insights (design: docver set `sxsw-artist-insights`):
 - `set_lineup` (write): who plays a party or showcase, the whole bill at once, in the order
   they play (`lineup`). Names are tied to the year's artists by triggers, case and spacing
   ignored and nothing guessed; the rest are in the `unmatched_lineup_names` view.
+- Bios, press and a cited summary per artist. A Claude routine (Claude Duet) finds and reads
+  the pages, following the prompt `artist_research`; the server judges and stores links and
+  extracted claims, never the text of a page (`internal/research`). `research_todo` (read):
+  the artists due, with what a page can be checked against and their hometown's outlets.
+  `record_research` (write): the pages read for one artist. A page counts with the act's name
+  and an anchor the tracker knows too (place, track, release, ...); two anchors or a link from
+  the act's MusicBrainz entry make it `confirmed`, one `probable`, none `rejected`. Labels and
+  members are anchors once two confirmed pages agree on them. `record_summary` (write): refused
+  unless every sentence cites a stored page and has no name, number or quote those pages'
+  claims lack; refused twice, it is kept as `needs_review` and not shown. `artist_research`
+  and `outlets` (read), `upsert_outlet` (write).
 - `artist_videos` (read), `hide_video` and `add_video` (write): YouTube links per
   artist: SXSW's showcase-playlist pick (`YOUTUBE_SXSW_PLAYLISTS`), up to eight popular
   songs from the artist's channel, up to five live performances, best first (session channels in
@@ -145,6 +156,9 @@ For the web app (sxsw-web). It's off unless `API_PREFIX` is set (the fleet uses
 - `GET /v1/artists/{id}/videos`: the artist's YouTube links in the order to show them.
 - `DELETE /v1/artists/{id}/videos/{video}`: drop a wrong one for good, as `hide_video`; 204,
   403 without `sxsw-write`, 404 when the artist has no such clip.
+- `GET /v1/artists/{id}/research`: `summary` (`text` with `[n]`, null when it needs review;
+  `status`, `citations`: `n`, `url`, `outlet`, `title`), or null, `pages` by `bio`,
+  `national`, `local` and `label`, `local_press`, `researched`.
 - `GET /v1/artists/{id}`: the full card (404 unknown): `id`, `name`, `year`,
   `country`, `hometown`, `genre` (SXSW text), `austin_local`, `showcase` (`date`,
   `venue`), `latest_release` / `upcoming_release` (`title`, `date`, or null),

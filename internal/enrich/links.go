@@ -77,3 +77,21 @@ func writeLinks(ctx context.Context, pool *pgxpool.Pool, artistID int64, rels []
 		return nil
 	})
 }
+
+// pagesToRead: the pages of a MusicBrainz artist that say who it is, with their kind, for
+// the research routine.
+func pagesToRead(rels []mbRel) map[string]string {
+	out := map[string]string{}
+	for _, x := range rels {
+		if x.Ended {
+			continue
+		}
+		switch x.Type {
+		case "official homepage", "bandcamp":
+			out[x.URL.Resource] = "bio"
+		case "wikidata", "wikipedia", "discogs":
+			out[x.URL.Resource] = "reference"
+		}
+	}
+	return out
+}

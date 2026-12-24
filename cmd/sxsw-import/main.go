@@ -82,7 +82,7 @@ func Import(ctx context.Context, lite *sql.DB, pool *pgxpool.Pool, out interface
 	sort.Strings(names)
 	for _, t := range names {
 		var n int
-		if err := tx.QueryRow(ctx, "SELECT count(*) FROM "+pgx.Identifier{t}.Sanitize()).Scan(&n); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT count(*) FROM "+from(t)).Scan(&n); err != nil {
 			return err
 		}
 		if n != 0 {
@@ -112,6 +112,15 @@ func Import(ctx context.Context, lite *sql.DB, pool *pgxpool.Pool, out interface
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+// from is a table without what the migrations put in it (00015's prompts).
+func from(table string) string {
+	name := pgx.Identifier{table}.Sanitize()
+	if table == "prompts" {
+		name += " WHERE name NOT IN ('artist_research', 'artist_summary')"
+	}
+	return name
 }
 
 func copyTable(ctx context.Context, lite *sql.DB, tx pgx.Tx, table string) error {
@@ -245,7 +254,7 @@ func liteSummary(lite *sql.DB, t string) (int, string, error) {
 }
 
 func pgSummary(ctx context.Context, tx pgx.Tx, t string) (int, string, error) {
-	rows, err := tx.Query(ctx, "SELECT "+strings.Join(keyCols[t], ", ")+" FROM "+pgx.Identifier{t}.Sanitize())
+	rows, err := tx.Query(ctx, "SELECT "+strings.Join(keyCols[t], ", ")+" FROM "+from(t))
 	if err != nil {
 		return 0, "", err
 	}
