@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/bjerre-io/sxsw-mcp/internal/lounge"
+	"github.com/bjerre-io/sxsw-mcp/internal/lounge/loungetest"
 	"io"
 	"log/slog"
 	"net/http"
@@ -11,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -51,12 +54,20 @@ func TestDevServer(t *testing.T) {
 
 	issuer := devIssuer(t)
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	var row loungetest.Row // a pretend TV for each worker, whose code ends in its number
+	for range workers {
+		row = append(row, &loungetest.TV{})
+	}
+	screens := httptest.NewServer(row)
+	defer screens.Close()
+	tvs := lounge.New(ctx, &http.Client{}, log)
+	tvs.Base, tvs.Wait = screens.URL, 2*time.Second
 	mux, err := newMux(ctx, log, pool, config{
 		public: public, issuer: issuer.URL + "/", jwksURL: issuer.URL + "/certs",
 		readGroups: []string{"sxsw"}, writeGroups: []string{"sxsw-write"},
 		apiPrefix: "/sxsw/api", apiAudience: "sxsw-web",
 		enrich: &enrich.Background{Pool: pool, Cfg: enrich.Defaults("dev", "", log)}, sound: &sound.Service{DB: pool, Log: log, Ctx: ctx},
-		tv: testTV(t, ctx, log),
+		tv: tvs,
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -72,7 +83,21 @@ func TestDevServer(t *testing.T) {
 	}
 	control.HandleFunc("POST /reset", func(w http.ResponseWriter, r *http.Request) {
 		exec(w, r, `WITH a AS (DELETE FROM lists WHERE sub LIKE '%-' || $1),
-			c AS (DELETE FROM crews WHERE created_by LIKE '%-' || $1) DELETE FROM ratings WHERE sub LIKE '%-' || $1`, r.FormValue("who"))
+			c AS (DELETE FROM crews WHERE created_by LIKE '%-' || $1),
+			t AS (DELETE FROM tvs WHERE sub LIKE '%-' || $1) DELETE FROM ratings WHERE sub LIKE '%-' || $1`, r.FormValue("who"))
+	})
+	// What the worker's TV shows, "video state"; off=1 closes YouTube on it, off=0 opens it.
+	control.HandleFunc("POST /tv", func(w http.ResponseWriter, r *http.Request) {
+		n, err := strconv.Atoi(r.FormValue("who"))
+		if err != nil || n < 0 || n >= workers {
+			http.Error(w, "who", 400)
+			return
+		}
+		if off := r.FormValue("off"); off != "" {
+			row[n].Off(off == "1")
+		}
+		video, state := row[n].On()
+		fmt.Fprint(w, video, " ", state)
 	})
 	control.HandleFunc("POST /announce", func(w http.ResponseWriter, r *http.Request) {
 		exec(w, r, `INSERT INTO artists (year, name, genre, source) VALUES (2025, $1, 'Dream Pop', 'announced')`, r.FormValue("name"))

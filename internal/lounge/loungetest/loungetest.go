@@ -16,6 +16,7 @@ const (
 )
 
 type TV struct {
+	n        string // its number in a Row
 	mu       sync.Mutex
 	closed   bool // YouTube is not open on the TV, or it sleeps
 	ad       bool // an ad comes first and stays
@@ -25,6 +26,23 @@ type TV struct {
 	events   []string
 	wake     chan struct{}
 	Connects int
+}
+
+// Row is several TVs, up to ten: the code of number n ends in n, and so do its secrets.
+type Row []*TV
+
+func (row Row) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	r.ParseForm()
+	for _, field := range []string{"pairing_code", "screen_ids", "loungeIdToken"} {
+		if v := r.Form.Get(field); v != "" {
+			if n := int(v[len(v)-1] - '0'); n >= 0 && n < len(row) {
+				row[n].n = fmt.Sprint(n)
+				row[n].ServeHTTP(w, r)
+				return
+			}
+		}
+	}
+	http.NotFound(w, r)
 }
 
 func (t *TV) with(f func()) {
@@ -68,16 +86,20 @@ func (t *TV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	chunk := func(s string) { fmt.Fprintf(w, "%d\n%s\n", len(s)+1, s) }
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	code, token := Code, Token+t.n
+	if t.n != "" {
+		code = Code[:11] + t.n
+	}
 	switch {
 	case r.URL.Path == "/pairing/get_screen":
-		if r.Form.Get("pairing_code") != Code {
+		if r.Form.Get("pairing_code") != code {
 			http.NotFound(w, r)
 			return
 		}
-		fmt.Fprintf(w, `{"screen": {"screenId": %q, "loungeToken": %q, "name": "YouTube on TV"}}`, Screen, Token)
+		fmt.Fprintf(w, `{"screen": {"screenId": %q, "loungeToken": %q, "name": "YouTube on TV"}}`, Screen+t.n, token)
 	case r.URL.Path == "/pairing/get_lounge_token_batch":
-		fmt.Fprintf(w, `{"screens": [{"screenId": %q, "loungeToken": %q}]}`, r.Form.Get("screen_ids"), Token)
-	case r.URL.Path != "/bc/bind" || r.Form.Get("loungeIdToken") != Token:
+		fmt.Fprintf(w, `{"screens": [{"screenId": %q, "loungeToken": %q}]}`, r.Form.Get("screen_ids"), token)
+	case r.URL.Path != "/bc/bind" || r.Form.Get("loungeIdToken") != token:
 		w.WriteHeader(401)
 	case r.Form.Get("SID") == "":
 		t.Connects++
