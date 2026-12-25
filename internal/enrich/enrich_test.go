@@ -3,6 +3,7 @@ package enrich
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -111,6 +112,35 @@ func fakes(t *testing.T) (*httptest.Server, *httptest.Server) {
 	return mb, dz
 }
 
+// A busy MusicBrainz is asked more often than the others: YouTube pays quota for each try.
+func TestBusyMusicBrainz(t *testing.T) {
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if asked.Add(1) <= 8 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		io.WriteString(w, `{"count": 1}`)
+	}))
+	defer srv.Close()
+	cfg := Defaults("test", "", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	cfg.MBInterval = 0
+	for _, list := range [][]time.Duration{cfg.Backoff, cfg.MBBackoff} {
+		for i := range list {
+			list[i] /= 10000
+		}
+	}
+	r := &runner{cfg: cfg}
+	var out struct{ Count int }
+	if err := r.get(context.Background(), srv.URL, false, &out); !errors.Is(err, errTransient) || asked.Load() != 4 {
+		t.Fatalf("others: %v after %d", err, asked.Load())
+	}
+	asked.Store(0)
+	if err := r.get(context.Background(), srv.URL, true, &out); err != nil || out.Count != 1 || asked.Load() != 9 {
+		t.Fatalf("MusicBrainz: %v after %d", err, asked.Load())
+	}
+}
+
 func TestRun(t *testing.T) {
 	ctx := context.Background()
 	pool, err := store.Open(ctx, pgtest.Start(t))
@@ -166,7 +196,7 @@ func TestRun(t *testing.T) {
 	mb, dz := fakes(t)
 	cfg := Defaults("test", "", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	cfg.MusicBrainz, cfg.Deezer, cfg.MBInterval = mb.URL, dz.URL, 0
-	cfg.Backoff = []time.Duration{time.Millisecond}
+	cfg.Backoff, cfg.MBBackoff = []time.Duration{time.Millisecond}, []time.Duration{time.Millisecond}
 	sum, err := Run(ctx, pool, 2027, cfg)
 	if err != nil {
 		t.Fatal(err)

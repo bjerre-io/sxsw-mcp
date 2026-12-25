@@ -43,6 +43,7 @@ type Config struct {
 	UserAgent   string        // MusicBrainz asks for a descriptive one
 	MBInterval  time.Duration // at most one request per this (MusicBrainz: 1 s)
 	Backoff     []time.Duration
+	MBBackoff   []time.Duration // MusicBrainz's own: it refuses many requests when busy
 	HTTP        *http.Client
 	Log         *slog.Logger
 
@@ -68,8 +69,12 @@ func Defaults(userAgent, network string, log *slog.Logger) Config {
 		UserAgent:   userAgent,
 		MBInterval:  1100 * time.Millisecond,
 		Backoff:     []time.Duration{3 * time.Second, 10 * time.Second, 30 * time.Second},
-		HTTP:        client,
-		Log:         log,
+		// When busy it turns away two of three requests, whoever asks, with Retry-After: 1
+		// (2026-12-24): many short waits get through where a few long ones don't.
+		MBBackoff: []time.Duration{2 * time.Second, 2 * time.Second, 3 * time.Second, 3 * time.Second, 5 * time.Second,
+			5 * time.Second, 8 * time.Second, 8 * time.Second, 13 * time.Second, 20 * time.Second},
+		HTTP: client,
+		Log:  log,
 
 		YouTube:           "https://www.googleapis.com/youtube/v3",
 		YouTubeDailyUnits: 9000,
@@ -98,7 +103,11 @@ type runner struct {
 }
 
 func (r *runner) get(ctx context.Context, rawURL string, mb bool, out any) error {
-	tries := append([]time.Duration{0}, r.cfg.Backoff...)
+	backoff := r.cfg.Backoff
+	if mb {
+		backoff = r.cfg.MBBackoff
+	}
+	tries := append([]time.Duration{0}, backoff...)
 	var last error
 	for _, wait := range tries {
 		if wait > 0 {

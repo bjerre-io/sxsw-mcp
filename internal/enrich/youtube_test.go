@@ -229,7 +229,8 @@ func ytSetup(t *testing.T) (*pgxpool.Pool, *fakeYT, Config) {
 	}))
 	t.Cleanup(mb.Close)
 	cfg := Defaults("test", "", slog.New(slog.NewTextHandler(io.Discard, nil)))
-	cfg.MusicBrainz, cfg.MBInterval, cfg.Backoff = mb.URL, 0, []time.Duration{time.Millisecond}
+	cfg.MusicBrainz, cfg.MBInterval = mb.URL, 0
+	cfg.Backoff, cfg.MBBackoff = []time.Duration{time.Millisecond}, []time.Duration{time.Millisecond}
 	cfg.YouTube, cfg.YouTubeKey = srv.URL, "test-key"
 	cfg.SXSWPlaylists = map[int][]string{2027: {"PLsxsw"}}
 	return pool, f, cfg
