@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bjerre-io/sxsw-mcp/internal/genre"
 	"github.com/jackc/pgx/v5"
@@ -53,7 +54,7 @@ func (f *Filter) Check(mode string) error {
 	switch {
 	case kinds[mode] == "":
 		return Invalid("mode: want music, films or speakers")
-	case len(f.Q) > 200 || len(f.Genre) > 200 || len(f.Style) > 200:
+	case max(utf8.RuneCountInString(f.Q), utf8.RuneCountInString(f.Genre), utf8.RuneCountInString(f.Style)) > 200:
 		return Invalid("filter: at most 200 characters each")
 	case f.None && (f.Genre != "" || f.Style != "" || f.Listed):
 		return Invalid("none: not together with a genre")

@@ -2,6 +2,7 @@ package enrich
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -93,7 +94,14 @@ func (b *Background) Start(ctx context.Context, year int, what string) bool {
 			b.lastErr = err.Error()
 			b.Cfg.Log.Warn("enrichment", "year", year, "what", what, "err", err)
 		} else {
-			b.Cfg.Log.Info("enrichment", "year", year, "what", what, "artists", sum.Artists, "errors", sum.Errors)
+			done := []any{"year", year, "what", what}
+			if what != YouTube {
+				done = append(done, "artists", sum.Artists, "errors", sum.Errors)
+			}
+			if yt := sum.YouTube; yt != nil {
+				done = append(done, slog.Group("youtube", "units", yt.Units, "popular", yt.Popular, "live", yt.Live, "errors", yt.Errors, "stopped", yt.Stopped, "skipped", yt.Skipped))
+			}
+			b.Cfg.Log.Info("enrichment", done...)
 		}
 	}()
 	return true

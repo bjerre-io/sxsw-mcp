@@ -519,7 +519,7 @@ func TestSources(t *testing.T) {
 // TestInsights: what a client like Claude Duet does, all over MCP: the Last.fm work list,
 // recording, one artist's sources, the review list, and a background enrichment run.
 func TestInsights(t *testing.T) {
-	srv, _ := setup(t)
+	srv, pool := setup(t)
 	r, err := connect(t, srv, token(t, nil, key))
 	if err != nil {
 		t.Fatal(err)
@@ -547,6 +547,19 @@ func TestInsights(t *testing.T) {
 	if after := int(ok(r, "lastfm_todo", map[string]any{"year": 2027})["due"].(float64)); after != before-1 {
 		t.Fatalf("due %d -> %d", before, after)
 	}
+	// The number due is that of the whole list, also when a match without figures is on it.
+	lookedUp := func(match string, days int) {
+		t.Helper()
+		if _, err := pool.Exec(context.Background(), `WITH i AS (UPDATE artist_ids SET match = $1 WHERE source = 'lastfm')
+			UPDATE artists SET lastfm_match = $1, lastfm_checked = current_date - $2::int WHERE year = 2027 AND name = 'The Velvet Comets'`, match, days); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lookedUp("match", 1)
+	if todo := ok(r, "lastfm_todo", map[string]any{"year": 2027, "limit": 200}); int(todo["due"].(float64)) != before || len(todo["artists"].([]any)) != before {
+		t.Fatalf("due %v of %d listed, want %d", todo["due"], len(todo["artists"].([]any)), before)
+	}
+	lookedUp("uncertain", 0)
 	src := ok(r, "artist_sources", map[string]any{"year": 2027, "name": "The Velvet Comets"})
 	if ids := src["identities"].([]any); len(ids) != 1 {
 		t.Fatalf("identities: %v", src)

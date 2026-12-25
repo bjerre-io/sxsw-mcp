@@ -63,11 +63,8 @@ func (t *Tools) LastfmTodo(ctx context.Context, req *mcp.CallToolRequest, a Last
 	}
 	var out map[string]any
 	err := t.readTx(ctx, func(tx pgx.Tx) error {
-		rows, err := rowsJSON(ctx, tx, `
-			SELECT a.name, a.country, a.hometown, a.genre,
-			       coalesce(i.external_id, a.lastfm_name) AS page, coalesce(i.match, a.lastfm_match) AS match,
-			       a.lastfm_checked::text AS checked, coalesce(i.how = 'person', false) AS settled_by_person,
-			       mb.external_id AS mbid
+		// Also a match without figures yet, tried again the next day.
+		const due = `
 			FROM artists a
 			LEFT JOIN artist_ids i ON i.artist_id = a.id AND i.source = 'lastfm'
 			LEFT JOIN artist_ids mb ON mb.artist_id = a.id AND mb.source = 'musicbrainz' AND mb.match = 'match'
@@ -75,14 +72,21 @@ func (t *Tools) LastfmTodo(ctx context.Context, req *mcp.CallToolRequest, a Last
 			  AND (a.lastfm_checked IS NULL OR a.lastfm_checked < current_date - $2::int
 			       OR NOT EXISTS (SELECT 1 FROM artist_stats s WHERE s.artist_id = a.id AND s.source = 'lastfm')
 			          AND coalesce(i.match, a.lastfm_match) = 'match'
-			          AND a.lastfm_checked < current_date)
+			          AND a.lastfm_checked < current_date)`
+		rows, err := rowsJSON(ctx, tx, `
+			SELECT a.name, a.country, a.hometown, a.genre,
+			       coalesce(i.external_id, a.lastfm_name) AS page, coalesce(i.match, a.lastfm_match) AS match,
+			       a.lastfm_checked::text AS checked, coalesce(i.how = 'person', false) AS settled_by_person,
+			       mb.external_id AS mbid`+due+`
 			ORDER BY a.lastfm_checked NULLS FIRST, a.name
 			LIMIT $3`, a.Year, days, limit)
 		if err != nil {
 			return err
 		}
 		var left int
-		tx.QueryRow(ctx, `SELECT count(*) FROM artists WHERE year = $1 AND (lastfm_checked IS NULL OR lastfm_checked < current_date - $2::int)`, a.Year, days).Scan(&left)
+		if err := tx.QueryRow(ctx, `SELECT count(*)`+due, a.Year, days).Scan(&left); err != nil {
+			return err
+		}
 		out = map[string]any{
 			"artists": rows,
 			"due":     left,
@@ -248,19 +252,28 @@ func (t *Tools) EnrichmentStatus(ctx context.Context, req *mcp.CallToolRequest, 
 	}
 	var at time.Time
 	var notes string
-	if err := t.DB.QueryRow(ctx, `SELECT run_at, notes FROM refresh_log WHERE category = 'artist-sources' ORDER BY run_at DESC LIMIT 1`).Scan(&at, &notes); err == nil {
-		out["last_logged"] = map[string]any{"run_at": at, "notes": notes}
+	logged := func(to map[string]any, category string) error {
+		err := t.DB.QueryRow(ctx, `SELECT run_at, coalesce(notes, '') FROM refresh_log WHERE category = $1 ORDER BY run_at DESC LIMIT 1`, category).Scan(&at, &notes)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		to["last_logged"] = map[string]any{"run_at": at, "notes": notes}
+		return err
 	}
 	yt := map[string]any{"key_set": t.Enrich.Cfg.YouTubeKey != "", "daily_units": t.Enrich.Cfg.YouTubeDailyUnits}
 	var used int
-	t.DB.QueryRow(ctx, `SELECT coalesce((SELECT units FROM youtube_quota WHERE day = (now() AT TIME ZONE 'America/Los_Angeles')::date), 0)`).Scan(&used)
+	if err := t.DB.QueryRow(ctx, `SELECT coalesce((SELECT units FROM youtube_quota WHERE day = (now() AT TIME ZONE 'America/Los_Angeles')::date), 0)`).Scan(&used); err != nil {
+		return toolError(err)
+	}
 	yt["units_used_today"] = used
 	var noChannel, noLive int
-	t.DB.QueryRow(ctx, `SELECT count(*) FILTER (WHERE c.channel_checked IS NULL), count(*) FILTER (WHERE c.live_checked IS NULL)
-		FROM artists a LEFT JOIN youtube_checks c ON c.artist_id = a.id WHERE a.year = (SELECT max(year) FROM artists)`).Scan(&noChannel, &noLive)
+	if err := t.DB.QueryRow(ctx, `SELECT count(*) FILTER (WHERE c.channel_checked IS NULL), count(*) FILTER (WHERE c.live_checked IS NULL)
+		FROM artists a LEFT JOIN youtube_checks c ON c.artist_id = a.id WHERE a.year = (SELECT max(year) FROM artists)`).Scan(&noChannel, &noLive); err != nil {
+		return toolError(err)
+	}
 	yt["latest_year_artists_never_checked"] = map[string]int{"channel": noChannel, "live": noLive}
-	if err := t.DB.QueryRow(ctx, `SELECT run_at, notes FROM refresh_log WHERE category = 'youtube' ORDER BY run_at DESC LIMIT 1`).Scan(&at, &notes); err == nil {
-		yt["last_logged"] = map[string]any{"run_at": at, "notes": notes}
+	if err := errors.Join(logged(out, "artist-sources"), logged(yt, "youtube")); err != nil {
+		return toolError(err)
 	}
 	out["youtube"] = yt
 	return result(out)
