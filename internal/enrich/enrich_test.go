@@ -32,7 +32,7 @@ func fakes(t *testing.T) (*httptest.Server, *httptest.Server) {
 		q := r.URL.Query().Get("query")
 		switch {
 		case strings.Contains(q, "Flaky"):
-			http.Error(w, "busy", 503)
+			http.Error(w, "busy", http.StatusServiceUnavailable)
 		case strings.Contains(q, "Shed"):
 			js(w, map[string]any{"error": "busy"}) // 200 with no count: load shedding
 		case r.URL.Path == "/artist" && strings.Contains(q, "Late Answer") && late.Add(1) <= 2: // busy for the first pass
@@ -55,6 +55,12 @@ func fakes(t *testing.T) (*httptest.Server, *httptest.Server) {
 			js(w, map[string]any{"count": 2, "artists": []any{
 				map[string]any{"id": "mb-d1", "name": "Doppel", "country": "US", "area": map[string]any{"name": "Austin"}},
 				map[string]any{"id": "mb-d2", "name": "Doppel", "country": "US", "area": map[string]any{"name": "Austin"}}}})
+		case r.URL.Path == "/artist" && strings.Contains(q, "Atoll"): // a country without a code: only the city says which
+			js(w, map[string]any{"count": 2, "artists": []any{
+				map[string]any{"id": "mb-a1", "name": "Atoll", "country": "FR", "area": map[string]any{"name": "Metz"}},
+				map[string]any{"id": "mb-a2", "name": "Atoll", "country": "NR", "area": map[string]any{"name": "Yaren"}}}})
+		case r.URL.Path == "/artist/x-musicbrainz": // settled by a person: only looked up
+			js(w, map[string]any{"id": "x-musicbrainz", "name": "Settled", "relations": []any{}, "tags": []any{map[string]any{"name": "Dub", "count": 3}}})
 		case r.URL.Path == "/artist":
 			js(w, map[string]any{"count": 0, "artists": []any{}})
 		case r.URL.Path == "/artist/mb-bn":
@@ -81,6 +87,10 @@ func fakes(t *testing.T) (*httptest.Server, *httptest.Server) {
 		switch {
 		case r.URL.Path == "/artist/777":
 			js(w, map[string]any{"id": 777, "name": "Black Nylon", "nb_fan": 40})
+		case r.URL.Path == "/artist/x-deezer":
+			js(w, map[string]any{"id": 9, "name": "Settled", "nb_fan": 5})
+		case r.URL.Path == "/artist/x-deezer/top":
+			js(w, map[string]any{"data": []any{map[string]any{"title": "Settled Song"}}})
 		case r.URL.Path == "/artist/777/top":
 			js(w, map[string]any{"data": []any{map[string]any{"title": "Nylon Song", "artist": map[string]any{"id": 777}},
 				map[string]any{"title": "Guest Spot", "artist": map[string]any{"id": 2527}}}}) // another act's track
@@ -121,6 +131,7 @@ func TestRun(t *testing.T) {
 		{"Settled", "USA", "Austin, TX", "rock"},
 		{"Doppel", "USA", "Austin, TX", "rock"},
 		{"Broken", "USA", "Austin, TX", "rock"},
+		{"Atoll", "Nauru", "Yaren, Nauru", "rock"},
 	} {
 		if _, err := pool.Exec(ctx, `INSERT INTO artists (year, name, country, hometown, genre) VALUES (2027, $1, $2, $3, $4)`, a[0], a[1], a[2], a[3]); err != nil {
 			t.Fatal(err)
@@ -130,6 +141,20 @@ func TestRun(t *testing.T) {
 	pool.Exec(ctx, `INSERT INTO artist_links (artist_id, site, url) SELECT id, 'site', 'https://example.org/' FROM artists WHERE name = 'gash'`)
 	pool.Exec(ctx, `INSERT INTO artist_ids (artist_id, source, external_id, match, how)
 		SELECT id, s, 'x-' || s, 'match', 'person' FROM artists, unnest(array['musicbrainz', 'deezer']) s WHERE name = 'Settled'`)
+
+	// gash was taken for another act: what came from it goes, what others said stays
+	for _, sql := range []string{
+		`INSERT INTO artist_ids (artist_id, source, external_id, match, how) SELECT id, s, 'old', 'match', 'tracks' FROM g, unnest(array['musicbrainz', 'deezer']) s`,
+		`INSERT INTO artist_tags (artist_id, source, tag, weight) SELECT id, s, 'death metal', 1 FROM g, unnest(array['musicbrainz', 'lastfm']) s`,
+		`INSERT INTO artist_stats (artist_id, source, taken, fans) SELECT id, 'deezer', '2026-12-01', 666 FROM g`,
+		`INSERT INTO artist_top_tracks (artist_id, source, rank, title) SELECT id, 'deezer', 1, 'Gore' FROM g`,
+		`INSERT INTO artist_sound (artist_id, model_set, clips, status) SELECT id, 'm', 1, 'too_few_clips' FROM g`,
+		`INSERT INTO artist_sound_tracks (artist_id, source, track_id, title) SELECT id, 'deezer', '1', 'Gore' FROM g`,
+	} {
+		if _, err := pool.Exec(ctx, strings.Replace(sql, "FROM g", "FROM (SELECT id FROM artists WHERE name = 'gash') g", 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// one whose answer can't be stored
 	if _, err := pool.Exec(ctx, `CREATE FUNCTION no() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
@@ -146,7 +171,7 @@ func TestRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sum.Artists != 12 || sum.MB["match"] != 3 || sum.MB["not_found"] != 2 || sum.Errors != 3 || sum.Kept != 2 || sum.Snapshots != 2 || sum.TopTracks != 2 {
+	if sum.Artists != 13 || sum.MB["match"] != 4 || sum.MB["not_found"] != 2 || sum.Errors != 3 || sum.Kept != 2 || sum.Snapshots != 3 || sum.TopTracks != 3 {
 		t.Fatalf("summary: %+v", sum)
 	}
 	var tops []string
@@ -182,6 +207,7 @@ func TestRun(t *testing.T) {
 		"Late Answer/musicbrainz":  "not_found  ",          // refused at first, answered at the end
 		"Chelsea Days/musicbrainz": "match city mb-cd",     // no country in MusicBrainz, the city agrees
 		"Elsewhere/musicbrainz":    "uncertain name mb-el", // no country, another city
+		"Atoll/musicbrainz":        "match city mb-a2",     // the city, of two countries
 	} {
 		if got[k] != want {
 			t.Errorf("%s = %q, want %q", k, got[k], want)
@@ -195,8 +221,14 @@ func TestRun(t *testing.T) {
 	var fans, tags int
 	pool.QueryRow(ctx, `SELECT coalesce(sum(fans), 0) FROM artist_stats WHERE source = 'deezer'`).Scan(&fans)
 	pool.QueryRow(ctx, `SELECT count(*) FROM artist_tags WHERE source = 'musicbrainz'`).Scan(&tags)
-	if fans != 52 || tags != 2 {
-		t.Errorf("fans %d (want 40+12), musicbrainz tags %d (want 2)", fans, tags)
+	if fans != 57 || tags != 3 {
+		t.Errorf("fans %d (want 40+12, and 5 of the settled one), musicbrainz tags %d (want 2+1)", fans, tags)
+	}
+	var left string
+	pool.QueryRow(ctx, `SELECT concat_ws(' ', (SELECT count(*) FROM artist_top_tracks WHERE artist_id = a.id), (SELECT count(*) FROM artist_sound WHERE artist_id = a.id),
+		(SELECT count(*) FROM artist_sound_tracks WHERE artist_id = a.id), (SELECT string_agg(source, ',') FROM artist_tags WHERE artist_id = a.id)) FROM artists a WHERE name = 'gash'`).Scan(&left)
+	if left != "0 0 0 lastfm" {
+		t.Errorf("left of the act gash was taken for: %q", left)
 	}
 	var links string
 	pool.QueryRow(ctx, `SELECT string_agg(a.name || ' ' || l.site || ' ' || l.url, ', ' ORDER BY l.site) FROM artist_links l JOIN artists a ON a.id = l.artist_id`).Scan(&links)

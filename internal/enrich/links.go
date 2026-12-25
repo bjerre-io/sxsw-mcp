@@ -19,12 +19,15 @@ type mbRel struct {
 	} `json:"url"`
 }
 
-func (r *runner) relations(ctx context.Context, mbid string) ([]mbRel, error) {
-	var rel struct {
-		Relations []mbRel `json:"relations"`
-	}
-	err := r.get(ctx, fmt.Sprintf("%s/artist/%s?inc=url-rels&fmt=json", r.cfg.MusicBrainz, mbid), true, &rel)
-	return rel.Relations, err
+// mbEntry is a MusicBrainz artist looked up by its id, with its links.
+type mbEntry struct {
+	mbArtist
+	Relations []mbRel `json:"relations"`
+}
+
+func (r *runner) lookup(ctx context.Context, mbid string) (e mbEntry, err error) {
+	err = r.get(ctx, fmt.Sprintf("%s/artist/%s?inc=url-rels+tags&fmt=json", r.cfg.MusicBrainz, url.PathEscape(mbid)), true, &e)
+	return e, err
 }
 
 // linkSite: which of the sites worth linking to a relation is, and its https address;

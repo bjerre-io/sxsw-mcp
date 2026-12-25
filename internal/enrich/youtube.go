@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -501,10 +502,8 @@ func (y *yt) run(ctx context.Context, year int) error {
 	if err != nil {
 		return err
 	}
-	for _, pl := range y.cfg.SXSWPlaylists[year] {
-		if err := y.sxswPlaylist(ctx, pl, artists); err != nil {
-			return err
-		}
+	if err := y.sxswPlaylists(ctx, y.cfg.SXSWPlaylists[year], artists); err != nil {
+		return err
 	}
 	refused := 0 // in a row
 	for _, a := range artists {
@@ -732,17 +731,31 @@ func tieToArtist(it plItem, artists []*ytArtist) *ytArtist {
 	return nil
 }
 
-func (y *yt) sxswPlaylist(ctx context.Context, id string, artists []*ytArtist) error {
-	items, err := y.playlist(ctx, id, 10)
-	if err != nil {
-		if errors.Is(err, errTransient) {
-			y.cfg.Log.Warn("youtube sxsw playlist", "playlist", id, "err", err)
-			y.sum.Errors++
-			return nil
+// sxswPlaylists ties the videos of all the year's playlists to their artists and replaces
+// what an artist had from them. All or none: with one playlist missing, an artist would
+// lose the picks that came from it, so a passing failure leaves everything as it was.
+func (y *yt) sxswPlaylists(ctx context.Context, playlists []string, artists []*ytArtist) error {
+	later := func(err error) error {
+		if !errors.Is(err, errTransient) {
+			return err
 		}
-		return err
+		y.cfg.Log.Warn("youtube sxsw playlists", "err", err)
+		y.sum.Errors++
+		return nil
 	}
-	y.sum.Playlist += len(items)
+	var items []plItem
+	for _, id := range playlists {
+		its, err := y.playlist(ctx, id, 10)
+		if err != nil {
+			return later(err)
+		}
+		for _, it := range its {
+			if !slices.ContainsFunc(items, func(x plItem) bool { return x.VideoID == it.VideoID }) {
+				items = append(items, it)
+			}
+		}
+	}
+	y.sum.Playlist = len(items)
 	tied := map[*ytArtist][]plItem{}
 	for _, it := range items {
 		a := tieToArtist(it, artists)
@@ -760,13 +773,13 @@ func (y *yt) sxswPlaylist(ctx context.Context, id string, artists []*ytArtist) e
 	}
 	details, err := y.videos(ctx, ids)
 	if err != nil {
-		return err
+		return later(err)
 	}
 	for a, its := range tied {
 		var picks []pick
-		for i, it := range its {
+		for _, it := range its {
 			v, ok := details[it.VideoID]
-			if !ok || a.exclude[it.VideoID] || i >= 2 {
+			if !ok || a.exclude[it.VideoID] || len(picks) == 2 {
 				continue
 			}
 			picks = append(picks, pick{v: v, kind: "sxsw", rank: len(picks) + 1, how: "sxsw-playlist"})
@@ -829,14 +842,14 @@ func (y *yt) channel(ctx context.Context, a *ytArtist) error {
 	settled := false
 	// 1. MusicBrainz's URL relation
 	if a.mbid != "" {
-		rels, err := y.relations(ctx, a.mbid)
+		entry, err := y.lookup(ctx, a.mbid)
 		if errors.Is(err, errTransient) || ctx.Err() != nil {
 			return err
 		}
 		if err != nil { // a wrong or deleted entry: the search below may still find the channel
 			y.cfg.Log.Warn("youtube: musicbrainz links", "artist", a.name, "err", err)
 		}
-		for _, x := range rels {
+		for _, x := range entry.Relations {
 			if x.Ended { // a channel they left
 				continue
 			}

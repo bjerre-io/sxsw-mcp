@@ -480,6 +480,27 @@ func TestSources(t *testing.T) {
 			t.Fatalf("accepted %v: %v", bad, out)
 		}
 	}
+
+	// a page that turns out to be another act's takes its figures, tags and edges along, with
+	// the vote they gave; the same page in other letters doesn't
+	kept := func(name string) (s string) {
+		pool.QueryRow(ctx, `SELECT concat_ws(' ', (SELECT count(*) FROM artist_stats WHERE artist_id = a.id), (SELECT count(*) FROM artist_tags WHERE artist_id = a.id),
+			(SELECT count(*) FROM artist_similar WHERE artist_id = a.id), (SELECT count(*) FROM artist_top_tracks WHERE artist_id = a.id),
+			(SELECT genre FROM artist_genre WHERE artist_id = a.id), lastfm_listeners) FROM artists a WHERE name = $1`, name).Scan(&s)
+		return s
+	}
+	ok("record_lastfm", map[string]any{"year": 2027, "name": "Band A", "match": "match", "page": "BAND A", "top_tracks": []string{"One"}})
+	if s := kept("Band A"); s != "1 2 2 1 Rock" {
+		t.Errorf("same page: %q", s)
+	}
+	ok("record_lastfm", map[string]any{"year": 2027, "name": "Band A", "match": "match", "page": "Band A (US)", "listeners": 7})
+	if s := kept("Band A"); s != "1 0 0 0 7" {
+		t.Errorf("another page: %q", s)
+	}
+	ok("set_artist_id", map[string]any{"year": 2027, "name": "Band A", "source": "lastfm", "match": "shared_name", "external_id": "Band A (US)"})
+	if s := kept("Band A"); s != "0 0 0 0" {
+		t.Errorf("a person says it is not theirs: %q", s)
+	}
 }
 
 // TestInsights: what a client like Claude Duet does, all over MCP: the Last.fm work list,

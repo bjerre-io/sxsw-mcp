@@ -11,7 +11,9 @@
 //     recordings; several same-name artists are shared_name; no overlap is uncertain.
 //   - A lookup that fails (5xx, 429, network) is retried with backoff, then skipped:
 //     nothing is written for it, never not_found.
-//   - Rows a person settled (how = 'person') are not overwritten.
+//   - Rows a person settled (how = 'person') are not overwritten; tags, fans and top tracks
+//     are fetched by their id.
+//   - When an entry stops being the artist's, what came from it is deleted (Forget).
 package enrich
 
 import (
@@ -183,6 +185,21 @@ var countryCode = map[string]string{
 	"Poland": "PL", "Taiwan": "TW", "China": "CN", "India": "IN", "South Africa": "ZA",
 	"Nigeria": "NG", "Ghana": "GH", "Philippines": "PH", "Thailand": "TH", "Israel": "IL",
 	"Estonia": "EE", "Ukraine": "UA", "Czech Republic": "CZ", "Greece": "GR", "Puerto Rico": "PR",
+	"Jamaica": "JM", "Peru": "PE", "Cuba": "CU", "Turkey": "TR", "Kenya": "KE", "Uruguay": "UY",
+	"Venezuela": "VE", "Ecuador": "EC", "Bolivia": "BO", "Paraguay": "PY", "Costa Rica": "CR",
+	"Panama": "PA", "Guatemala": "GT", "Honduras": "HN", "El Salvador": "SV", "Nicaragua": "NI",
+	"Dominican Republic": "DO", "Haiti": "HT", "Trinidad and Tobago": "TT", "Barbados": "BB",
+	"Singapore": "SG", "Malaysia": "MY", "Vietnam": "VN", "Hong Kong": "HK", "Mongolia": "MN",
+	"Pakistan": "PK", "Bangladesh": "BD", "Sri Lanka": "LK", "Nepal": "NP", "Iran": "IR", "Iraq": "IQ",
+	"Lebanon": "LB", "Jordan": "JO", "Palestine": "PS", "United Arab Emirates": "AE", "Saudi Arabia": "SA",
+	"Egypt": "EG", "Morocco": "MA", "Algeria": "DZ", "Tunisia": "TN", "Senegal": "SN", "Mali": "ML",
+	"Ivory Coast": "CI", "Cameroon": "CM", "Uganda": "UG", "Tanzania": "TZ", "Rwanda": "RW",
+	"Ethiopia": "ET", "Zimbabwe": "ZW", "Zambia": "ZM", "Mozambique": "MZ", "Angola": "AO",
+	"Latvia": "LV", "Lithuania": "LT", "Slovakia": "SK", "Slovenia": "SI", "Croatia": "HR",
+	"Bosnia and Herzegovina": "BA", "Montenegro": "ME", "North Macedonia": "MK", "Albania": "AL",
+	"Romania": "RO", "Bulgaria": "BG", "Moldova": "MD", "Belarus": "BY", "Russia": "RU", "Georgia": "GE",
+	"Armenia": "AM", "Azerbaijan": "AZ", "Kazakhstan": "KZ", "Luxembourg": "LU", "Malta": "MT", "Cyprus": "CY",
+	"Greenland": "GL", "Faroe Islands": "FO",
 }
 
 func countryOK(tracker, mb string) bool {
@@ -220,7 +237,7 @@ type artist struct {
 	id                             int64
 	name, country, hometown, genre string
 	mbPerson, dzPerson             bool
-	mbid                           string // a person's MBID, if settled
+	mbid, dzid                     string // the entries a person said are theirs
 }
 
 // genreTokens: the tracker's free-text genre in pieces ("post-punk / darkwave").
@@ -304,6 +321,11 @@ func (r *runner) musicbrainz(ctx context.Context, a artist) (identity, *mbArtist
 			return identity{}, nil, err
 		}
 	}
+	// A country that isn't in the list can't be compared: then the city has to do.
+	coded := countryCode[a.country] != ""
+	if !coded && a.country != "" {
+		r.cfg.Log.Warn("musicbrainz: no code for this country, only the city is compared", "artist", a.name, "country", a.country)
+	}
 	var same, sure, unplaced []mbArtist
 	var hows []string
 	for _, c := range found {
@@ -321,7 +343,7 @@ func (r *runner) musicbrainz(ctx context.Context, a artist) (identity, *mbArtist
 			case tagAgrees(c, a.genre):
 				sure, hows = append(sure, c), append(hows, "country+tag")
 			}
-		case c.Country == "":
+		case c.Country == "" || !coded:
 			// An entry filed under a city ("Oklahoma City") has no country in search
 			// results: the city is the place check (sx-ucn).
 			if cityAgrees(c, a.hometown) {
@@ -340,7 +362,7 @@ func (r *runner) musicbrainz(ctx context.Context, a artist) (identity, *mbArtist
 		return identity{"uncertain", same[0].ID, same[0].Name, "country", fmt.Sprintf("%d same-name in %s, nothing else agrees: %s", len(same), a.country, same[0].Disambiguation)}, nil, nil
 	case len(unplaced) > 0:
 		u := unplaced[0]
-		return identity{"uncertain", u.ID, u.Name, "name", fmt.Sprintf("%d same-name with no country, area %q, not %s: %s", len(unplaced), name(u.Area), a.hometown, u.Disambiguation)}, nil, nil
+		return identity{"uncertain", u.ID, u.Name, "name", fmt.Sprintf("%d same-name, country not known to agree, area %q, not %s: %s", len(unplaced), name(u.Area), a.hometown, u.Disambiguation)}, nil, nil
 	}
 	return identity{match: "not_found"}, nil, nil
 }
@@ -353,15 +375,20 @@ type dzArtist struct {
 	NbFan int    `json:"nb_fan"`
 }
 
+// deezerByID: an entry that is known to be the artist's, how is why.
+func (r *runner) deezerByID(ctx context.Context, id, how string) (identity, int, error) {
+	var d dzArtist
+	if err := r.get(ctx, fmt.Sprintf("%s/artist/%s", r.cfg.Deezer, url.PathEscape(id)), false, &d); err != nil {
+		return identity{}, 0, err
+	}
+	return identity{"match", id, d.Name, how, ""}, d.NbFan, nil
+}
+
 // deezer finds the artist's Deezer entry; fans is set for a match.
 func (r *runner) deezer(ctx context.Context, a artist, mbid string, rels []mbRel) (identity, int, error) {
 	for _, x := range rels {
 		if m := deezerLink.FindStringSubmatch(x.URL.Resource); m != nil {
-			var d dzArtist
-			if err := r.get(ctx, fmt.Sprintf("%s/artist/%s", r.cfg.Deezer, m[1]), false, &d); err != nil {
-				return identity{}, 0, err
-			}
-			return identity{"match", m[1], d.Name, "mb-link", ""}, d.NbFan, nil
+			return r.deezerByID(ctx, m[1], "mb-link")
 		}
 	}
 	var s struct {
@@ -490,7 +517,7 @@ func (r *runner) act(ctx context.Context, pool *pgxpool.Pool, a artist, today st
 	sum = Summary{MB: map[string]int{}, Deezer: map[string]int{}}
 	log := r.cfg.Log.With("artist", a.name)
 	mbid := a.mbid
-	if a.mbPerson {
+	if a.mbPerson { // the entry is settled; what it says is still fetched
 		sum.Kept++
 	} else {
 		id, entry, err := r.musicbrainz(ctx, a)
@@ -511,10 +538,16 @@ func (r *runner) act(ctx context.Context, pool *pgxpool.Pool, a artist, today st
 	}
 	var rels []mbRel // none without a match: links are only the act's own
 	if mbid != "" {
-		var err error
-		if rels, err = r.relations(ctx, mbid); err != nil {
+		entry, err := r.lookup(ctx, mbid)
+		if err != nil {
 			log.Warn("musicbrainz links", "err", err)
 			return sum, true, nil
+		}
+		rels = entry.Relations
+		if a.mbPerson { // the others' came with the search
+			if err := writeTags(ctx, pool, a.id, &entry.mbArtist, today); err != nil {
+				return sum, false, err
+			}
 		}
 	}
 	if err := writeLinks(ctx, pool, a.id, rels, today); err != nil {
@@ -523,19 +556,27 @@ func (r *runner) act(ctx context.Context, pool *pgxpool.Pool, a artist, today st
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return research.Links(ctx, tx, a.id, pagesToRead(rels)) }); err != nil {
 		return sum, false, err
 	}
+	var id identity
+	var fans int
 	if a.dzPerson {
 		sum.Kept++
-		return sum, false, nil
+		if a.dzid == "" {
+			return sum, false, nil
+		}
+		id, fans, err = r.deezerByID(ctx, a.dzid, "person")
+	} else {
+		id, fans, err = r.deezer(ctx, a, mbid, rels)
 	}
-	id, fans, err := r.deezer(ctx, a, mbid, rels)
 	if err != nil {
 		log.Warn("deezer", "err", err)
 		return sum, true, nil
 	}
-	if err := writeID(ctx, pool, a.id, "deezer", id, today); err != nil {
-		return sum, false, err
+	if !a.dzPerson {
+		if err := writeID(ctx, pool, a.id, "deezer", id, today); err != nil {
+			return sum, false, err
+		}
+		sum.Deezer[id.match]++
 	}
-	sum.Deezer[id.match]++
 	if id.match == "match" {
 		if _, err := pool.Exec(ctx, `
 			INSERT INTO artist_stats (artist_id, source, taken, fans) VALUES ($1, 'deezer', $2, $3)
@@ -575,7 +616,8 @@ func Run(ctx context.Context, pool *pgxpool.Pool, year int, cfg Config) (Summary
 	rows, err := pool.Query(ctx, `
 		SELECT a.id, a.name, coalesce(a.country, ''), coalesce(a.hometown, ''), coalesce(a.genre, ''),
 		       coalesce(mb.how = 'person', false), coalesce(dz.how = 'person', false),
-		       CASE WHEN mb.how = 'person' AND mb.match = 'match' THEN coalesce(mb.external_id, '') ELSE '' END
+		       CASE WHEN mb.how = 'person' AND mb.match = 'match' THEN coalesce(mb.external_id, '') ELSE '' END,
+		       CASE WHEN dz.how = 'person' AND dz.match = 'match' THEN coalesce(dz.external_id, '') ELSE '' END
 		FROM artists a
 		LEFT JOIN artist_ids mb ON mb.artist_id = a.id AND mb.source = 'musicbrainz'
 		LEFT JOIN artist_ids dz ON dz.artist_id = a.id AND dz.source = 'deezer'
@@ -585,7 +627,7 @@ func Run(ctx context.Context, pool *pgxpool.Pool, year int, cfg Config) (Summary
 	}
 	artists, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (artist, error) {
 		var a artist
-		err := row.Scan(&a.id, &a.name, &a.country, &a.hometown, &a.genre, &a.mbPerson, &a.dzPerson, &a.mbid)
+		err := row.Scan(&a.id, &a.name, &a.country, &a.hometown, &a.genre, &a.mbPerson, &a.dzPerson, &a.mbid, &a.dzid)
 		return a, err
 	})
 	if err != nil {
@@ -643,16 +685,61 @@ func nullable(s string) *string {
 	return &s
 }
 
+// Matched is the entry of a source that is held to be the artist's, "" without one.
+func Matched(ctx context.Context, tx pgx.Tx, artistID int64, source string) (id string, err error) {
+	err = tx.QueryRow(ctx, `SELECT coalesce(external_id, '') FROM artist_ids WHERE artist_id = $1 AND source = $2 AND match = 'match'`, artistID, source).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return id, err
+}
+
+// Forget deletes what was taken from an artist's entry in a source, for when that entry
+// turns out not to be theirs: the figures, tags, similar acts and top tracks, with
+// MusicBrainz the links, and with Deezer the sound of its clips. The style vote has to be
+// run again after it (genre.Refresh).
+func Forget(ctx context.Context, tx pgx.Tx, artistID int64, source string) error {
+	for _, table := range []string{"artist_stats", "artist_tags", "artist_similar", "artist_top_tracks"} {
+		if _, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE artist_id = $1 AND source = $2`, artistID, source); err != nil {
+			return err
+		}
+	}
+	switch source {
+	case "musicbrainz":
+		if _, err := tx.Exec(ctx, `DELETE FROM artist_links WHERE artist_id = $1`, artistID); err != nil {
+			return err
+		}
+		return research.Links(ctx, tx, artistID, nil)
+	case "deezer":
+		_, err := tx.Exec(ctx, `WITH clips AS (DELETE FROM artist_sound_tracks WHERE artist_id = $1 AND source = 'deezer' RETURNING 1)
+			DELETE FROM artist_sound WHERE artist_id = $1 AND EXISTS (SELECT 1 FROM clips)`, artistID)
+		return err
+	}
+	return nil
+}
+
 func writeID(ctx context.Context, pool *pgxpool.Pool, artistID int64, source string, id identity, today string) error {
-	_, err := pool.Exec(ctx, `
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		was, err := Matched(ctx, tx, artistID, source)
+		if err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `
 		INSERT INTO artist_ids (artist_id, source, external_id, external_name, match, how, note, checked)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (artist_id, source) DO UPDATE SET external_id = EXCLUDED.external_id,
 		  external_name = EXCLUDED.external_name, match = EXCLUDED.match, how = EXCLUDED.how,
 		  note = EXCLUDED.note, checked = EXCLUDED.checked
 		WHERE artist_ids.how IS DISTINCT FROM 'person'`,
-		artistID, source, nullable(id.externalID), nullable(id.externalName), id.match, nullable(id.how), nullable(id.note), today)
-	return err
+			artistID, source, nullable(id.externalID), nullable(id.externalName), id.match, nullable(id.how), nullable(id.note), today)
+		if err != nil || tag.RowsAffected() == 0 { // settled by a person meanwhile
+			return err
+		}
+		if id.match != "match" || was != "" && was != id.externalID {
+			return Forget(ctx, tx, artistID, source)
+		}
+		return nil
+	})
 }
 
 // writeTags replaces the artist's MusicBrainz tags, weights relative to the top count.

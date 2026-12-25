@@ -83,7 +83,7 @@ type fakeYT struct {
 	channels map[string]string   // id -> title
 	search   map[string][]string // "type:q" -> ids (channel or video)
 	calls    map[string]int
-	sawKey   bool
+	busy     string // this playlist is not answered for now
 }
 
 func (f *fakeYT) handler(t *testing.T) http.Handler {
@@ -112,6 +112,10 @@ func (f *fakeYT) handler(t *testing.T) http.Handler {
 			}
 			js(w, map[string]any{"items": items})
 		case "playlistItems":
+			if q.Get("playlistId") == f.busy {
+				w.WriteHeader(503)
+				return
+			}
 			ids, ok := f.lists[q.Get("playlistId")]
 			if !ok {
 				http.Error(w, `{"error":{"errors":[{"reason":"playlistNotFound"}]}}`, 404)
@@ -320,6 +324,32 @@ func TestYouTube(t *testing.T) {
 	}
 }
 
+// A year can have more than one playlist: an act's picks come from all of them, what a
+// person dropped takes no place, and while one of them doesn't answer nothing changes.
+func TestYouTubePlaylists(t *testing.T) {
+	ctx := context.Background()
+	pool, f, cfg := ytSetup(t)
+	cfg.SXSWPlaylists = map[int][]string{2027: {"PLsxsw", "PLmore"}}
+	for _, id := range []string{"tcTwo", "tcThree"} {
+		f.videos[vid(id)] = fakeVideo{vid(id), "Toast Club - " + id, ch("TC"), "Toast Club", "PT3M", 5}
+	}
+	f.lists["PLmore"] = []string{vid("tcSxsw"), vid("tcTwo"), vid("tcThree")}
+	picks := func(want ...string) {
+		t.Helper()
+		if _, err := RunYouTube(ctx, pool, 2027, cfg); err != nil {
+			t.Fatal(err)
+		}
+		if got := links(t, pool, "Toast Club")["sxsw"]; !eq(got, want) {
+			t.Errorf("picks: %v, want %v", got, want)
+		}
+	}
+	picks("tcSxsw", "tcTwo")
+	pool.Exec(ctx, `UPDATE artist_videos SET hidden = true WHERE video_id = $1`, vid("tcSxsw"))
+	picks("tcTwo", "tcThree")
+	f.busy = "PLmore"
+	picks("tcTwo", "tcThree")
+}
+
 func TestYouTubeQuotaAndKey(t *testing.T) {
 	ctx := context.Background()
 	pool, _, cfg := ytSetup(t)
@@ -382,7 +412,7 @@ func TestYouTubeOneFails(t *testing.T) {
 	asked := 0
 	no := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked++
-		http.Error(w, "keyInvalid", 403)
+		http.Error(w, "keyInvalid", http.StatusForbidden)
 	}))
 	defer no.Close()
 	cfg.YouTube = no.URL

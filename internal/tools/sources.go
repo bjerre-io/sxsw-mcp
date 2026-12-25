@@ -76,6 +76,23 @@ func tagWeight(rank int) float64 {
 	return max(1-0.1*float64(rank), 0.1)
 }
 
+// revote runs the style vote again for one artist.
+func revote(ctx context.Context, tx pgx.Tx, year int, id int64) error {
+	if err := genre.Lock(ctx, tx, year); err != nil {
+		return err
+	}
+	_, err := genre.Refresh(ctx, tx, year, id)
+	return err
+}
+
+// forget drops what came from an entry that is not the artist's, and its votes.
+func forget(ctx context.Context, tx pgx.Tx, year int, id int64, source string) error {
+	if err := enrich.Forget(ctx, tx, id, source); err != nil {
+		return err
+	}
+	return revote(ctx, tx, year, id)
+}
+
 func (t *Tools) RecordLastfm(ctx context.Context, req *mcp.CallToolRequest, a RecordLastfmArgs) (*mcp.CallToolResult, any, error) {
 	if !canWrite(req) {
 		return toolError(errReadOnly)
@@ -90,6 +107,10 @@ func (t *Tools) RecordLastfm(ctx context.Context, req *mcp.CallToolRequest, a Re
 	out := map[string]any{"name": a.Name}
 	err := t.writeTx(ctx, func(tx pgx.Tx) error {
 		id, err := artistID(ctx, tx, a.Year, a.Name)
+		if err != nil {
+			return err
+		}
+		was, err := enrich.Matched(ctx, tx, id, "lastfm")
 		if err != nil {
 			return err
 		}
@@ -120,6 +141,11 @@ func (t *Tools) RecordLastfm(ctx context.Context, req *mcp.CallToolRequest, a Re
 			return err
 		}
 		// Figures, tags and edges only for a page that is this act's alone.
+		if a.Match != "match" || was != "" && a.Page != nil && !strings.EqualFold(was, *a.Page) {
+			if err := forget(ctx, tx, a.Year, id, "lastfm"); err != nil {
+				return err
+			}
+		}
 		if a.Match != "match" {
 			out["stored"] = "identity only (not a match)"
 			return nil
@@ -150,10 +176,7 @@ func (t *Tools) RecordLastfm(ctx context.Context, req *mcp.CallToolRequest, a Re
 			}
 			out["tags"] = len(seen)
 			// the tags vote in the style vote: rerun it for this artist
-			if err := genre.Lock(ctx, tx, a.Year); err != nil {
-				return err
-			}
-			if _, err := genre.Refresh(ctx, tx, a.Year, id); err != nil {
+			if err := revote(ctx, tx, a.Year, id); err != nil {
 				return err
 			}
 		}
@@ -211,14 +234,45 @@ func (t *Tools) SetArtistID(ctx context.Context, req *mcp.CallToolRequest, a Set
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `
+		was, err := enrich.Matched(ctx, tx, id, a.Source)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, `
 			INSERT INTO artist_ids (artist_id, source, external_id, external_name, match, how, note, checked)
 			VALUES ($1, $2, $3, $4, $5, 'person', $6, current_date)
 			ON CONFLICT (artist_id, source) DO UPDATE SET external_id = EXCLUDED.external_id,
 			  external_name = EXCLUDED.external_name, match = EXCLUDED.match, how = 'person',
 			  note = EXCLUDED.note, checked = EXCLUDED.checked`,
-			id, a.Source, a.ExternalID, a.ExternalName, a.Match, a.Note)
-		return err
+			id, a.Source, a.ExternalID, a.ExternalName, a.Match, a.Note); err != nil {
+			return err
+		}
+		now := ""
+		if a.Match == "match" && a.ExternalID != nil {
+			now = *a.ExternalID
+		}
+		if now != "" && (was == "" || strings.EqualFold(was, now)) {
+			return nil
+		}
+		// What is stored is another act's.
+		switch a.Source {
+		case "lastfm":
+			if _, err := tx.Exec(ctx, `UPDATE artists SET lastfm_name = $2, lastfm_match = $3, lastfm_listeners = NULL, lastfm_plays = NULL,
+				lastfm_checked = NULL WHERE id = $1`, id, a.ExternalID, a.Match); err != nil {
+				return err
+			}
+		case "youtube":
+			if was == "" {
+				break
+			}
+			if _, err := tx.Exec(ctx, `DELETE FROM artist_videos WHERE artist_id = $1 AND channel_id = $2 AND kind <> 'sxsw' AND how <> 'person' AND NOT hidden`, id, was); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE youtube_checks SET popular_checked = NULL, live_checked = NULL WHERE artist_id = $1`, id); err != nil {
+				return err
+			}
+		}
+		return forget(ctx, tx, a.Year, id, a.Source)
 	})
 	if err != nil {
 		return toolError(err)
@@ -231,9 +285,9 @@ func (t *Tools) registerSources(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "record_lastfm",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &f, IdempotentHint: true, Title: "Record an artist's Last.fm data"},
 		Description: "Record what Last.fm says about one showcase artist (key: year, name): which page is theirs and how sure (match, shared_name, uncertain, not_found), listeners, plays, top tags in order, similar artists with their match 0-1. " +
-			"Figures, tags, similar artists and top tracks are stored only for match. Replaces the artist's earlier Last.fm tags and similar artists; adds a dated listening snapshot; updates the lastfm_* columns on artists. " +
+			"Figures, tags, similar artists and top tracks are stored only for match; those stored before are deleted when the page is no longer theirs, or is another one. Replaces the artist's earlier Last.fm tags and similar artists; adds a dated listening snapshot; updates the lastfm_* columns on artists. " +
 			"An identity a person settled (set_artist_id) is kept. Needs the sxsw-write group."}, t.RecordLastfm)
 	mcp.AddTool(s, &mcp.Tool{Name: "set_artist_id",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &f, IdempotentHint: true, Title: "Settle an artist's identity in a source"},
-		Description: "Settle which entry in an outside source (musicbrainz, lastfm, deezer, discogs, youtube, youtube_topic) is a showcase artist, as a person decided it. Jobs and routines don't overwrite it. Needs the sxsw-write group."}, t.SetArtistID)
+		Description: "Settle which entry in an outside source (musicbrainz, lastfm, deezer, discogs, youtube, youtube_topic) is a showcase artist, as a person decided it. Jobs and routines don't overwrite it, and go on fetching what it says. What was stored from another entry (figures, tags, similar artists, top tracks) is deleted. Needs the sxsw-write group."}, t.SetArtistID)
 }
