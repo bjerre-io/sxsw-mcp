@@ -81,7 +81,8 @@ func (t *Tools) SpotifyTodo(ctx context.Context, req *mcp.CallToolRequest, a Spo
 		out = map[string]any{
 			"artists": rows,
 			"due":     left,
-			"how": "For each artist: look for the playlist \"This Is <name>\" with the Spotify connector (query_catalog, entity_types COLLECTION; ten names in one call). " +
+			"how": "For each artist: look for the playlist \"This Is <name>\" with the Spotify connector (query_catalog, creator Spotify, entity_types COLLECTION, limit 5, but 10 for a name of one word, which others often have too; ten queries in one call). " +
+				"Where that gives no playlist of exactly that name, or, with spotify_artist here, only another artist's, look once more without the creator: either search alone misses some, above all of short names. " +
 				"Take every playlist of exactly that name (case and punctuation aside) made by Spotify: there may be several, of different artists. " +
 				"Read its songs (get_collection_items, page_size 50) and call record_spotify with the playlist, its name, made_by, and songs with all their artists: " +
 				"the first five, and every one that may be among `songs` here. Report what Spotify says; don't decide whether it is the right act, the tracker does, by who the songs are by. " +
