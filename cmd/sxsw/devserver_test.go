@@ -35,7 +35,7 @@ import (
 //	{"api": "http://127.0.0.1:…/sxsw/api", "issuer": "http://127.0.0.1:…/", "control": "http://127.0.0.1:…"}
 //
 // control: POST /reset?who=<n> forgets what the people with that number did; POST
-// /announce?name=… adds a dream pop act to 2025.
+// /announce?name=…&genre=… adds an act to 2025.
 func TestDevServer(t *testing.T) {
 	out := os.Getenv("SXSW_DEVSERVER")
 	if out == "" {
@@ -106,7 +106,7 @@ func TestDevServer(t *testing.T) {
 		fmt.Fprint(w, video, " ", state)
 	})
 	control.HandleFunc("POST /announce", func(w http.ResponseWriter, r *http.Request) {
-		exec(w, r, `INSERT INTO artists (year, name, genre, source) VALUES (2025, $1, 'Dream Pop', 'announced')`, r.FormValue("name"))
+		exec(w, r, `INSERT INTO artists (year, name, genre, source) VALUES (2025, $1, $2, 'announced')`, r.FormValue("name"), r.FormValue("genre"))
 	})
 	ctl := httptest.NewServer(control)
 	defer ctl.Close()

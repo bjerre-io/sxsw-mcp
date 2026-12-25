@@ -46,8 +46,8 @@ func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	return n, true
 }
 
-// GET /v1/items?year=&mode=&genre=&style=&listed=1&none=1&q=: the items that match, in
-// short form with the person's own rating, in a new list's default order.
+// GET /v1/items?year=&mode=&genre=…&style=…&listed=…&none=1&q=: the items that match (see
+// items.FromQuery), in short form with the person's own rating, in a new list's default order.
 func (a *API) items(w http.ResponseWriter, r *http.Request) {
 	sub, ok := subject(w, r)
 	if !ok {
@@ -56,10 +56,9 @@ func (a *API) items(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	mode := q.Get("mode")
 	y, err1 := year(r)
-	listed, err2 := flag(r, "listed")
-	none, err3 := flag(r, "none")
-	f := items.Filter{Genre: q.Get("genre"), Style: q.Get("style"), Listed: listed, None: none, Q: q.Get("q")}
-	if !params(w, err1, err2, err3, f.Check(mode)) {
+	none, err2 := flag(r, "none")
+	f, err3 := items.FromQuery(q["genre"], q["style"], q["listed"], none, q.Get("q"))
+	if !params(w, err1, err2, err3) || !params(w, f.Check(mode)) {
 		return
 	}
 	var out []items.Item
@@ -70,7 +69,7 @@ func (a *API) items(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, err)
 		return
 	}
-	writeOwn(w, http.StatusOK, map[string]any{"year": y, "mode": mode, "filter": f, "name": items.Name(y, mode, f), "items": out})
+	writeOwn(w, http.StatusOK, map[string]any{"year": y, "mode": mode, "filter": f, "chosen": f.Chosen(), "name": items.Name(y, mode, f), "items": out})
 }
 
 // one serves a single row's card; 404 when there is none.

@@ -33,11 +33,14 @@ type List struct {
 	Mode   string       `json:"mode"`
 	Name   string       `json:"name"`
 	Filter items.Filter `json:"filter"`
+	Fixed  bool         `json:"fixed"` // not made from a filter: nothing comes into it by itself
 	Count  int          `json:"count"`
 	Rated  int          `json:"rated"`
-	Mine   bool         `json:"mine"`   // else another member's, shared with the crew
-	Shared bool         `json:"shared"` // the crew can open and edit it
-	By     *string      `json:"by"`     // what the crew calls the owner; null when not shared
+	// Arrived: how many are marked as new, having come in by themselves (items.Arrived).
+	Arrived int     `json:"arrived"`
+	Mine    bool    `json:"mine"`   // else another member's, shared with the crew
+	Shared  bool    `json:"shared"` // the crew can open and edit it
+	By      *string `json:"by"`     // what the crew calls the owner; null when not shared
 	// Position is the item the person was last on, and Index its place (1 first);
 	// null until they have opened one.
 	Position *int64    `json:"position"`
@@ -47,8 +50,8 @@ type List struct {
 	Opened   time.Time `json:"opened"` // the later of updated and the last position
 }
 
-// Full is a list with its items in order, and what matches its filter by now without
-// being in it (New): items announced since, not those the person took out.
+// Full is a list with its items in order, and what the next Fill would take in (New):
+// items that match its filter by now, not those the person took out.
 type Full struct {
 	List
 	Items []items.Item `json:"items"`
@@ -56,7 +59,7 @@ type Full struct {
 }
 
 // stored is lists.filter: the filter, the items taken out by hand, and Fixed for a list
-// that no filter made, which is offered nothing new.
+// that no filter made, which nothing comes into.
 type stored struct {
 	items.Filter
 	Removed []int64 `json:"removed,omitempty"`
@@ -66,34 +69,48 @@ type stored struct {
 	What     string `json:"what,omitempty"`
 }
 
+// UnmarshalJSON: the filter's own would otherwise be taken for the whole.
+func (s *stored) UnmarshalJSON(b []byte) error {
+	type rest struct {
+		Removed  []int64 `json:"removed"`
+		Fixed    bool    `json:"fixed"`
+		Showcase int64   `json:"showcase"`
+		What     string  `json:"what"`
+	}
+	var r rest
+	if err := json.Unmarshal(b, &r); err != nil {
+		return err
+	}
+	*s = stored{Removed: r.Removed, Fixed: r.Fixed, Showcase: r.Showcase, What: r.What}
+	return json.Unmarshal(b, &s.Filter)
+}
+
 // open: the lists l that the person $1 can open, their own and their crew's. Changes
 // other than deleting and sharing have the same rule.
 const open = `(l.sub = $1 OR l.crew_id = (SELECT crew_id FROM crew_members WHERE sub = $1))`
 
 const listSQL = `
-	SELECT l.id, l.year, l.mode, l.name, l.filter,
-	       (SELECT count(*) FROM list_items WHERE list_id = l.id),
-	       (SELECT count(*) FROM list_items i JOIN ratings r ON r.item_id = i.item_id AND r.sub = $1
-	          AND r.kind = CASE l.mode WHEN 'music' THEN 'artist' WHEN 'films' THEN 'film' ELSE 'speaker' END
-	        WHERE i.list_id = l.id),
+	SELECT l.id, l.year, l.mode, l.name, l.filter, n.items, n.rated, n.arrived,
 	       l.sub = $1, l.crew_id IS NOT NULL,
 	       (SELECT display_name FROM crew_members m WHERE m.crew_id = l.crew_id AND m.sub = l.sub),
 	       p.item_id, (SELECT rank FROM list_items WHERE list_id = l.id AND item_id = p.item_id),
 	       l.created, l.updated, greatest(l.updated, p.updated) AS opened
-	FROM lists l LEFT JOIN list_positions p ON p.list_id = l.id AND p.sub = $1
+	FROM lists l LEFT JOIN list_positions p ON p.list_id = l.id AND p.sub = $1,
+	  LATERAL (SELECT count(*) AS items, count(r.item_id) AS rated, count(*) FILTER (WHERE ` + items.Arrived + `) AS arrived
+	    FROM list_items i LEFT JOIN ratings r ON r.item_id = i.item_id AND r.sub = $1
+	      AND r.kind = CASE l.mode WHEN 'music' THEN 'artist' WHEN 'films' THEN 'film' ELSE 'speaker' END
+	    WHERE i.list_id = l.id) n
 	WHERE ` + open
 
 func scan(row pgx.Row) (List, stored, error) {
 	var l List
 	var s stored
-	var filter []byte
-	if err := row.Scan(&l.ID, &l.Year, &l.Mode, &l.Name, &filter, &l.Count, &l.Rated, &l.Mine, &l.Shared, &l.By, &l.Position, &l.Index,
+	if err := row.Scan(&l.ID, &l.Year, &l.Mode, &l.Name, &s, &l.Count, &l.Rated, &l.Arrived, &l.Mine, &l.Shared, &l.By, &l.Position, &l.Index,
 		&l.Created, &l.Updated, &l.Opened); err != nil {
 		return l, s, err
 	}
-	err := json.Unmarshal(filter, &s)
-	l.Filter = s.Filter
-	return l, s, err
+	l.Filter, l.Fixed = s.Filter, s.Fixed
+	return l, s, nil
 }
 
 // Lists returns the person's lists and those shared with them, the last used first.
@@ -123,30 +140,109 @@ func Get(ctx context.Context, tx pgx.Tx, sub string, id int64) (*Full, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &Full{List: l, New: []items.Item{}}
+	f := &Full{List: l}
 	if f.Items, err = items.InList(ctx, tx, sub, l.Mode, id); err != nil {
 		return nil, err
 	}
+	have := make([]int64, len(f.Items))
+	for i, it := range f.Items {
+		have[i] = it.ID
+	}
+	f.New, err = s.missing(ctx, tx, l.Year, l.Mode, have)
+	return f, err
+}
+
+// missing returns what matches the list's filter by now and is not in it, by listeners,
+// then by name, whoever asks. have: the items it has.
+func (s stored) missing(ctx context.Context, tx pgx.Tx, year int, mode string, have []int64) ([]items.Item, error) {
 	if s.Fixed {
-		return f, nil
+		return []items.Item{}, nil
 	}
-	matches, err := items.Match(ctx, tx, sub, l.Year, l.Mode, l.Filter)
+	matches, err := items.Match(ctx, tx, "", year, mode, s.Filter)
+	return slices.DeleteFunc(matches, func(it items.Item) bool {
+		return slices.Contains(have, it.ID) || slices.Contains(s.Removed, it.ID)
+	}), err
+}
+
+// Fill takes into the lists the person can open what has come to match their filter,
+// at the end; id is one of them, or 0 for all. It is no change of a list: what was used
+// last stays so.
+func Fill(ctx context.Context, tx pgx.Tx, sub string, id int64) error {
+	rows, err := tx.Query(ctx, `SELECT id FROM lists l WHERE `+open+` AND ($2 = 0 OR id = $2) AND NOT filter @> '{"fixed": true}'`, sub, id)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	have := map[int64]bool{}
-	for _, it := range f.Items {
-		have[it.ID] = true
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return err
 	}
-	for _, id := range s.Removed {
-		have[id] = true
-	}
-	for _, it := range matches {
-		if !have[it.ID] {
-			f.New = append(f.New, it)
+	for _, list := range ids {
+		// Looked at without a lock first: there is seldom anything.
+		if some, _, err := arrivals(ctx, tx, list, ""); err != nil {
+			return err
+		} else if len(some) == 0 {
+			continue
+		}
+		// Then again with it, so that two phones don't both take them in. Of several lists
+		// one that somebody is changing is left for the next time: waiting for a second
+		// lock while holding one could be for good.
+		lock := "FOR UPDATE"
+		if id == 0 {
+			lock += " SKIP LOCKED"
+		}
+		some, ok, err := arrivals(ctx, tx, list, lock)
+		if err != nil {
+			return err
+		}
+		if ok && len(some) > 0 {
+			if err := appendItems(ctx, tx, list, some, true); err != nil {
+				return err
+			}
 		}
 	}
-	return f, nil
+	return nil
+}
+
+// arrivals: the ids that Fill takes into a list; ok is false when it is gone, or locked
+// and to be skipped.
+func arrivals(ctx context.Context, tx pgx.Tx, list int64, lock string) (ids []int64, ok bool, err error) {
+	var year int
+	var mode string
+	var s stored
+	err = tx.QueryRow(ctx, `SELECT year, mode, filter FROM lists WHERE id = $1 `+lock, list).Scan(&year, &mode, &s)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	have, _, err := itemsOf(ctx, tx, list)
+	if err != nil {
+		return nil, false, err
+	}
+	some, err := s.missing(ctx, tx, year, mode, have)
+	for _, it := range some {
+		ids = append(ids, it.ID)
+	}
+	return ids, true, err
+}
+
+// itemsOf returns the ids of a list's items in order, and which of them came in by themselves.
+func itemsOf(ctx context.Context, tx pgx.Tx, list int64) (ids, arrived []int64, err error) {
+	rows, err := tx.Query(ctx, `SELECT item_id, arrived FROM list_items WHERE list_id = $1 ORDER BY rank`, list)
+	if err != nil {
+		return nil, nil, err
+	}
+	var id int64
+	var itself bool
+	_, err = pgx.ForEachRow(rows, []any{&id, &itself}, func() error {
+		ids = append(ids, id)
+		if itself {
+			arrived = append(arrived, id)
+		}
+		return nil
+	})
+	return ids, arrived, err
 }
 
 // Create saves the items that match a filter (checked) as a new list, in their default
@@ -178,7 +274,7 @@ func insert(ctx context.Context, tx pgx.Tx, sub string, year int, mode, name str
 		sub, year, mode, name, s).Scan(&id); err != nil {
 		return 0, err
 	}
-	return id, appendItems(ctx, tx, id, ids)
+	return id, appendItems(ctx, tx, id, ids, false)
 }
 
 func checkName(name string) error {
@@ -188,10 +284,11 @@ func checkName(name string) error {
 	return nil
 }
 
-func appendItems(ctx context.Context, tx pgx.Tx, list int64, ids []int64) error {
-	_, err := tx.Exec(ctx, `INSERT INTO list_items (list_id, item_id, rank)
-		SELECT $1, x, n + (SELECT coalesce(max(rank), 0) FROM list_items WHERE list_id = $1)
-		FROM unnest($2::bigint[]) WITH ORDINALITY t (x, n)`, list, ids)
+// appendItems puts items at the end of a list; arrived: they come in by themselves.
+func appendItems(ctx context.Context, tx pgx.Tx, list int64, ids []int64, arrived bool) error {
+	_, err := tx.Exec(ctx, `INSERT INTO list_items (list_id, item_id, rank, arrived)
+		SELECT $1, x, n + (SELECT coalesce(max(rank), 0) FROM list_items WHERE list_id = $1), $3
+		FROM unnest($2::bigint[]) WITH ORDINALITY t (x, n)`, list, ids, arrived)
 	return err
 }
 
@@ -201,7 +298,8 @@ type Change struct {
 	Name   *string `json:"name"`
 	Remove []int64 `json:"remove"`
 	Add    []int64 `json:"add"`
-	// Order is the whole new order: every item of the list, once.
+	// Order is the whole new order: every item of the list, once. Those that came in by
+	// themselves may be missing, as the person may not have seen them yet; they stay at the end.
 	Order    []int64 `json:"order"`
 	Position *int64  `json:"position"`
 	Shared   *bool   `json:"shared"` // with the owner's crew; the owner only
@@ -214,7 +312,7 @@ func Update(ctx context.Context, tx pgx.Tx, sub string, id int64, c Change) erro
 	}
 	var year int
 	var mode string
-	var filter []byte
+	var s stored
 	var own bool
 	// The crew before the list, as in Leave, or the two could wait for each other. Locked,
 	// so that a list can't stay shared by someone who is just leaving.
@@ -229,22 +327,14 @@ func Update(ctx context.Context, tx pgx.Tx, sub string, id int64, c Change) erro
 	}
 	// The lock makes changes from two devices or people follow each other.
 	err := tx.QueryRow(ctx, `SELECT year, mode, filter, sub = $1 FROM lists l WHERE id = $2 AND `+open+` FOR UPDATE`, sub, id).
-		Scan(&year, &mode, &filter, &own)
+		Scan(&year, &mode, &s, &own)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
 	if err != nil {
 		return err
 	}
-	var s stored
-	if err := json.Unmarshal(filter, &s); err != nil {
-		return err
-	}
-	rows, err := tx.Query(ctx, `SELECT item_id FROM list_items WHERE list_id = $1 ORDER BY rank`, id)
-	if err != nil {
-		return err
-	}
-	before, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	before, arrived, err := itemsOf(ctx, tx, id)
 	if err != nil {
 		return err
 	}
@@ -298,13 +388,19 @@ func Update(ctx context.Context, tx pgx.Tx, sub string, id int64, c Change) erro
 		s.Removed = slices.DeleteFunc(s.Removed, func(x int64) bool { return slices.Contains(c.Add, x) })
 	}
 	if c.Order != nil {
-		a, b := slices.Clone(c.Order), slices.Clone(now)
+		order := slices.Clone(c.Order)
+		for _, x := range now {
+			if slices.Contains(arrived, x) && !slices.Contains(order, x) {
+				order = append(order, x)
+			}
+		}
+		a, b := slices.Clone(order), slices.Clone(now)
 		slices.Sort(a)
 		slices.Sort(b)
 		if !slices.Equal(a, b) {
 			return Conflict("order: want every item of the list once; it may have changed on another device")
 		}
-		now = c.Order
+		now = order
 	}
 	if !slices.Equal(before, now) {
 		if _, err := tx.Exec(ctx, `DELETE FROM list_items WHERE list_id = $1 AND item_id <> ALL ($2::bigint[])`, id, now); err != nil {

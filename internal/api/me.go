@@ -63,10 +63,14 @@ func body(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
-// GET /v1/me/lists: the person's lists, the last used first, without their items.
+// GET /v1/me/lists: the person's lists, the last used first, without their items. What has
+// come to match a list's filter is taken in first (mine.Fill), here and when one is read.
 func (a *API) myLists(w http.ResponseWriter, r *http.Request) {
 	var out []mine.List
-	if a.me(w, r, false, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
+	if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
+		if err := mine.Fill(ctx, tx, sub, 0); err != nil {
+			return err
+		}
 		out, err = mine.Lists(ctx, tx, sub)
 		return err
 	}) {
@@ -74,8 +78,8 @@ func (a *API) myLists(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// POST /v1/me/lists {year, mode, filter: {genre, style, listed, none, q}, name}: a list
-// of the items that match now; name is optional. Answers 201 with {id}.
+// POST /v1/me/lists {year, mode, filter: {picks: [{genre, styles, listed, none}], q}, name}:
+// a list of the items that match now; name is optional. Answers 201 with {id}.
 func (a *API) newList(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		Year   int          `json:"year"`
@@ -101,14 +105,17 @@ func (a *API) newList(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// GET /v1/me/lists/{id}: a list with its items in order, and the new matches.
+// GET /v1/me/lists/{id}: a list with its items in order. new is empty here: see my_lists.
 func (a *API) myList(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
 		return
 	}
 	var out *mine.Full
-	if a.me(w, r, false, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
+	if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
+		if err := mine.Fill(ctx, tx, sub, id); err != nil {
+			return err
+		}
 		out, err = mine.Get(ctx, tx, sub, id)
 		return err
 	}) {

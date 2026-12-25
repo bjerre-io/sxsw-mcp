@@ -88,15 +88,18 @@ func TestItems(t *testing.T) {
 		"mode=music&q=noisy+leeds":                 "Bram Punk", // a tag and a fact
 		"mode=music&q=cle":                         "Cleo Nothing",
 		"mode=music&q=%25":                         "", // no wildcards
-		"mode=films":                               "Paper Moons,Tin Rivers,Untitled",
-		"mode=films&genre=Narrative+Spotlight":     "Paper Moons,Tin Rivers",
-		"mode=films&none=1":                        "Untitled",
-		"mode=films&q=rivers":                      "Tin Rivers",
-		"mode=speakers&genre=AI":                   "Gail Robot",
-		"mode=speakers&genre=Panel":                "Hugo Panel",
-		"mode=speakers&none=1":                     "Iris None",
-		"mode=speakers&genre=AI&q=robotics":        "Gail Robot",
-		"mode=speakers&genre=Panel&q=robotics":     "",
+		// Several choices: one of them has to fit, the keyword as well.
+		"mode=music&genre=Rock&listed=rock&listed=post-punk&none=1": "Dana Both,Bram Punk,Ada Post,Cleo Nothing,Ezra Blank,Finn Rock",
+		"mode=films&genre=Narrative+Spotlight&none=1&q=t":           "Tin Rivers,Untitled",
+		"mode=films":                           "Paper Moons,Tin Rivers,Untitled",
+		"mode=films&genre=Narrative+Spotlight": "Paper Moons,Tin Rivers",
+		"mode=films&none=1":                    "Untitled",
+		"mode=films&q=rivers":                  "Tin Rivers",
+		"mode=speakers&genre=AI":               "Gail Robot",
+		"mode=speakers&genre=Panel":            "Hugo Panel",
+		"mode=speakers&none=1":                 "Iris None",
+		"mode=speakers&genre=AI&q=robotics":    "Gail Robot",
+		"mode=speakers&genre=Panel&q=robotics": "",
 	} {
 		if got := itemNames(items(query)); got != want {
 			t.Errorf("%s: %q, want %q", query, got, want)
@@ -110,7 +113,7 @@ func TestItems(t *testing.T) {
 		ada["thumbnail"] != "https://i.ytimg.com/vi/bbbbbbbbbbb/mqdefault.jpg" {
 		t.Errorf("short form: %v", ada)
 	}
-	if m["name"] != "Music 2027: Post-Punk, Cork" {
+	if m["name"] != `Music 2027: Rock (Post-Punk), with "Cork"` {
 		t.Errorf("name: %v", m["name"])
 	}
 
@@ -154,7 +157,23 @@ func TestItems(t *testing.T) {
 		}
 	}
 
-	for _, bad := range []string{"mode=parties", "", "mode=music&none=1&genre=Rock", "mode=films&style=x&genre=y",
+	// A style that two genres have is that of its genre only.
+	if _, err := pool.Exec(context.Background(), `WITH a AS (INSERT INTO artists (year, name) VALUES (2027, 'Jo Noise') RETURNING id)
+		INSERT INTO artist_genre (artist_id, genre, style, source, confidence, candidates) SELECT id, 'Electronic', 'Post-Punk', 'vote', 0.9, '[]' FROM a`); err != nil {
+		t.Fatal(err)
+	}
+	for query, want := range map[string]string{
+		"":                          "Ada Post,Finn Rock,Jo Noise",
+		"&style=Rock:Post-Punk":     "Ada Post,Jo Noise",
+		"&style=Electronic:Ambient": "Ada Post,Finn Rock",
+		"&style=Rock:Post-Punk&style=Electronic:Ambient": "Ada Post",
+	} {
+		if got := itemNames(items("mode=music&genre=Rock&genre=Electronic" + query)); got != want {
+			t.Errorf("%s: %q, want %q", query, got, want)
+		}
+	}
+
+	for _, bad := range []string{"mode=parties", "", "mode=music&genre=Rock&genre=Pop&style=Punk", "mode=films&style=x&genre=y",
 		"mode=music&style=Post-Punk", "mode=music&listed=1", "mode=music&none=maybe", "mode=music&q=" + strings.Repeat("a", 201)} {
 		if code, _, m := get(t, srv, apiV1+"/items?year=2027&"+bad, tok); code != 400 {
 			t.Errorf("%q: %d %v, want 400", bad, code, m)

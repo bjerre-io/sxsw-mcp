@@ -7,13 +7,9 @@ package items
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"slices"
-	"strings"
 	"time"
-	"unicode/utf8"
 
-	"github.com/bjerre-io/sxsw-mcp/internal/genre"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -28,45 +24,6 @@ func Kind(mode string) (string, bool) { k, ok := kinds[mode]; return k, ok }
 
 // Table holds a kind's rows; ok is false for an unknown kind.
 func Table(kind string) (string, bool) { t, ok := tables[kind]; return t, ok }
-
-// Filter narrows a mode's year, as /v1/facets offers it: a genre of the mode, or the
-// items without one, and a keyword within that.
-type Filter struct {
-	// Genre is a value of the mode's facets. For music it's a Discogs genre, or with
-	// Listed one part of the SXSW genre text of an artist without a Discogs genre.
-	Genre string `json:"genre,omitempty"`
-	// Style is a Discogs style within Genre (music only).
-	Style  string `json:"style,omitempty"`
-	Listed bool   `json:"listed,omitempty"`
-	// None: only items with no genre at all.
-	None bool   `json:"none,omitempty"`
-	Q    string `json:"q,omitempty"`
-}
-
-// Invalid is a filter that can't be answered; its text is for the caller.
-type Invalid string
-
-func (e Invalid) Error() string { return string(e) }
-
-// Check trims the filter and refuses combinations that mean nothing.
-func (f *Filter) Check(mode string) error {
-	f.Genre, f.Style, f.Q = strings.TrimSpace(f.Genre), strings.TrimSpace(f.Style), strings.TrimSpace(f.Q)
-	switch {
-	case kinds[mode] == "":
-		return Invalid("mode: want music, films or speakers")
-	case max(utf8.RuneCountInString(f.Q), utf8.RuneCountInString(f.Genre), utf8.RuneCountInString(f.Style)) > 200:
-		return Invalid("filter: at most 200 characters each")
-	case f.None && (f.Genre != "" || f.Style != "" || f.Listed):
-		return Invalid("none: not together with a genre")
-	case mode != "music" && (f.Style != "" || f.Listed):
-		return Invalid("style and listed are for music")
-	case f.Style != "" && (f.Genre == "" || f.Listed):
-		return Invalid("style: needs its Discogs genre")
-	case f.Listed && f.Genre == "":
-		return Invalid("listed: needs a genre")
-	}
-	return nil
-}
 
 // Rating is a person's rating of one item.
 type Rating struct {
@@ -90,6 +47,8 @@ type Item struct {
 	Country   *string `json:"country"`
 	Thumbnail *string `json:"thumbnail"`
 	Rating    *Rating `json:"rating"`
+	// New: it came into the list by itself a short while ago, and isn't rated (InList).
+	New bool `json:"new,omitempty"`
 }
 
 // The modes' rows in one shape. g: the Discogs genre (music) or the
@@ -122,9 +81,9 @@ var selects = map[string]string{
 		FROM speakers s`,
 }
 
-func read(ctx context.Context, tx pgx.Tx, sub, mode, where, order string, keep func(g, listed *string) bool, args ...any) ([]Item, error) {
+func read(ctx context.Context, tx pgx.Tx, sub, mode, where, order string, keep func(g, style, listed *string) bool, args ...any) ([]Item, error) {
 	kind := kinds[mode]
-	rows, err := tx.Query(ctx, `SELECT i.id, i.name, i.shown, i.detail, i.country, i.thumbnail, i.g, i.listed,
+	rows, err := tx.Query(ctx, `SELECT i.id, i.name, i.shown, i.detail, i.country, i.thumbnail, i.g, i.style, i.listed,
 		  r.triage, r.stars, r.note, coalesce(r.note_shared, false), r.updated
 		FROM (`+selects[mode]+`) i
 		LEFT JOIN ratings r ON r.sub = $1 AND r.kind = '`+kind+`' AND r.item_id = i.id
@@ -136,18 +95,18 @@ func read(ctx context.Context, tx pgx.Tx, sub, mode, where, order string, keep f
 	out := []Item{}
 	for rows.Next() {
 		var it Item
-		var g, listed, triage, note *string
+		var g, style, listed, triage, note *string
 		var stars *int
 		var shared bool
 		var updated *time.Time
-		if err := rows.Scan(&it.ID, &it.Name, &it.Genre, &it.Detail, &it.Country, &it.Thumbnail, &g, &listed,
+		if err := rows.Scan(&it.ID, &it.Name, &it.Genre, &it.Detail, &it.Country, &it.Thumbnail, &g, &style, &listed,
 			&triage, &stars, &note, &shared, &updated); err != nil {
 			return nil, err
 		}
 		if triage != nil {
 			it.Rating = &Rating{Triage: *triage, Stars: stars, Note: note, NoteShared: shared, Updated: *updated}
 		}
-		if keep == nil || keep(g, listed) {
+		if keep == nil || keep(g, style, listed) {
 			out = append(out, it)
 		}
 	}
@@ -156,38 +115,35 @@ func read(ctx context.Context, tx pgx.Tx, sub, mode, where, order string, keep f
 
 // Match returns a mode's items of a year that match the filter (checked with Check),
 // in the default order of a new list: unrated first, then by listeners (music), then by
-// name.
+// name. With sub "" nothing is rated.
 func Match(ctx context.Context, tx pgx.Tx, sub string, year int, mode string, f Filter) ([]Item, error) {
 	// The keyword: words of the item's own text (and an artist's tags), or part of
 	// its name, so that typing a name finds it before the word is complete.
-	where := `i.year = $2 AND ($3 = '' OR i.search @@ websearch_to_tsquery('english', $3) OR strpos(lower(i.name), lower($3)) > 0)
-		AND ($4 = '' OR i.g = $4) AND ($5 = '' OR i.style = $5)`
-	g := f.Genre
-	var keep func(g, listed *string) bool
-	if f.Listed || f.None {
-		g = ""
-		keep = func(g, listed *string) bool {
-			if g != nil {
-				return false
-			}
-			var parts []string
-			if listed != nil {
-				parts = genre.TextParts(*listed)
-			}
-			if f.None {
-				return len(parts) == 0
-			}
-			return slices.Contains(parts, f.Genre)
-		}
-	}
-	return read(ctx, tx, sub, mode, where, `(r.triage IS NOT NULL), i.weight DESC NULLS LAST, lower(i.name), i.id`,
-		keep, year, f.Q, g, f.Style)
+	return read(ctx, tx, sub, mode,
+		`i.year = $2 AND ($3 = '' OR i.search @@ websearch_to_tsquery('english', $3) OR strpos(lower(i.name), lower($3)) > 0)`,
+		`(r.triage IS NOT NULL), i.weight DESC NULLS LAST, lower(i.name), i.id`, f.fits, year, f.Q)
 }
+
+// Arrived: the rows of list_items i, rated or not (r), that are marked as new.
+const Arrived = `(i.arrived AND i.added > now() - interval '14 days' AND r.item_id IS NULL)`
 
 // InList returns a list's items in their order.
 func InList(ctx context.Context, tx pgx.Tx, sub, mode string, list int64) ([]Item, error) {
-	return read(ctx, tx, sub, mode, `i.id IN (SELECT item_id FROM list_items WHERE list_id = $2)`,
+	out, err := read(ctx, tx, sub, mode, `i.id IN (SELECT item_id FROM list_items WHERE list_id = $2)`,
 		`(SELECT rank FROM list_items WHERE list_id = $2 AND item_id = i.id)`, nil, list)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `SELECT i.item_id FROM list_items i LEFT JOIN ratings r ON r.sub = $1 AND r.kind = $3 AND r.item_id = i.item_id
+		WHERE i.list_id = $2 AND `+Arrived, sub, list, kinds[mode])
+	if err != nil {
+		return nil, err
+	}
+	fresh, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	for i := range out {
+		out[i].New = slices.Contains(fresh, out[i].ID)
+	}
+	return out, err
 }
 
 // ByID returns the items with these ids, by name.
@@ -207,30 +163,6 @@ func Known(ctx context.Context, tx pgx.Tx, year int, mode string, ids []int64) (
 		out[id] = true
 	}
 	return out, err
-}
-
-// Name of a filter for people: "Music 2027: post-punk, ireland".
-func Name(year int, mode string, f Filter) string {
-	name := fmt.Sprintf("%s %d", strings.ToUpper(mode[:1])+mode[1:], year)
-	var parts []string
-	switch {
-	case f.None:
-		parts = append(parts, "no genre")
-	case f.Style != "":
-		parts = append(parts, f.Style)
-	case f.Genre != "":
-		parts = append(parts, f.Genre)
-	}
-	if f.Q != "" {
-		parts = append(parts, f.Q)
-	}
-	if len(parts) > 0 {
-		name += ": " + strings.Join(parts, ", ")
-	}
-	if r := []rune(name); len(r) > 200 {
-		name = string(r[:200])
-	}
-	return name
 }
 
 // Facets of films or speakers: how many items the year has, how many each genre

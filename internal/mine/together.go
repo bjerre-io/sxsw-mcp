@@ -328,7 +328,7 @@ func refill(ctx context.Context, tx pgx.Tx, id int64, ids []int64) error {
 			return err
 		}
 	}
-	return appendItems(ctx, tx, id, now)
+	return appendItems(ctx, tx, id, now, false)
 }
 
 // Settle sets the crew's decision on an item everyone in it has rated, and not alike;

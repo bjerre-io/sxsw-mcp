@@ -130,15 +130,15 @@ func TestMyLists(t *testing.T) {
 		t.Fatalf("after removing the end: %v", l["index"])
 	}
 
-	// An act announced later is offered, not added; one taken out can be put back.
+	// An act announced later comes in at the end; one taken out can be put back.
 	if _, err := pool.Exec(context.Background(), `INSERT INTO artists (year, name) VALUES (2027, 'Gus New'), (2026, 'Old New')`); err != nil {
 		t.Fatal(err)
 	}
 	l = want(200, me, "GET", list, nil)
-	if n := l["new"].([]any); len(n) != 1 || n[0].(map[string]any)["name"] != "Gus New" || l["count"].(float64) != 2 {
-		t.Fatalf("new matches: %s", mustJSON(l))
+	if itemNames(l) != "Dana Both,Finn Rock,Gus New" || l["count"].(float64) != 3 || len(l["new"].([]any)) != 0 {
+		t.Fatalf("an act announced later: %s", mustJSON(l))
 	}
-	want(204, me, "PATCH", list, j{"add": append(ids(l, "new"), turned[2])})
+	want(204, me, "PATCH", list, j{"add": []int64{turned[2]}})
 	l = want(200, me, "GET", list, nil)
 	if got := ids(l, "items"); len(got) != 4 || got[0] != turned[0] || got[3] != turned[2] || len(l["new"].([]any)) != 0 {
 		t.Fatalf("after adding: %s", mustJSON(l))

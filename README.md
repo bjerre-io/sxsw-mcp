@@ -181,12 +181,15 @@ For the web app (sxsw-web). It's off unless `API_PREFIX` is set (the fleet uses
   `mode` defaults to music. For `films` (by festival section) and `speakers` (by track,
   else session type): `year`, `mode`, `items`, `genres` (`genre`, `count`) and `none`.
   Every mode has `items`, the year's count.
-- `GET /v1/items?year=&mode=&genre=&style=&listed=1&none=1&q=`: the items a facet leads
-  to, narrowed by a keyword: `items` (`id`, `name`, `genre` to show, `detail` (hometown,
-  directors or role), `country`, `thumbnail`, `rating`: the person's own, or null), and
-  `name`, what a list made from it is called. `genre` is a facet's value (with `listed=1`
-  one of `listed`), `style` a Discogs style within it, `none=1` the items without a
-  genre. `q` matches the words of the item (and an artist's tags) or part of its name.
+- `GET /v1/items?year=&mode=&genre=…&style=…&listed=…&none=1&q=`: the items that fit one of
+  the facets chosen (all of them without any), narrowed by a keyword: `items` (`id`, `name`, `genre` to show, `detail` (hometown,
+  directors or role), `country`, `thumbnail`, `rating`: the person's own, or null),
+  `chosen`, the filter in words (`Rock (Post-Punk) or Pop, with "austin"`), and `name`, what a
+  list made from it is called. `genre`, `style` and `listed` can be there several times:
+  `genre` is a facet's value, `style` a Discogs style within one of them
+  (`style=Rock:Post-Punk`; without a style the whole genre fits), `listed` one of `listed`,
+  `none=1` the items without a genre. The form with one choice is still read:
+  `genre=Rock&style=Post-Punk`, `genre=soul&listed=1`. `q` matches the words of the item (and an artist's tags) or part of its name.
   Unrated first, then by Last.fm listeners, then by name.
 - `GET /v1/films/{id}` and `GET /v1/speakers/{id}`: the tracker's facts for one.
 
@@ -196,16 +199,23 @@ groups are enough. Tables: `lists`, `list_items`, `list_positions`, `ratings`, `
 `crew_members`, `crew_invites`, `crew_decisions`, `crew_sessions`,
 `tvs`.
 - `GET /v1/me/lists`: `lists`, the last used first: `id`, `year`, `mode`, `name`,
-  `filter`, `count`, `rated`, `mine`, `shared`, `by` (the owner's name in the crew, or
+  `filter`, `fixed` (made from no filter), `count`, `rated`, `arrived` (how many are marked
+  as new), `mine`, `shared`, `by` (the owner's name in the crew, or
   null), `position` (the item the person was on, or null), `index`
   (its place, 1 first), `created`, `updated`, `opened`.
-- `POST /v1/me/lists` `{year, mode, filter: {genre, style, listed, none, q}, name}`:
+  Reading the lists, or one, first takes in what has come to match their filters: at the
+  end, by listeners, then by name, and never what the person took out. Nothing leaves by
+  itself.
+- `POST /v1/me/lists` `{year, mode, filter: {picks: [{genre, styles} | {listed} | {none}], q}, name}`:
   saves what matches now, in the default order of `/v1/items`; 201 `{id}`. 400 when
-  nothing matches.
-- `GET /v1/me/lists/{id}`: the same fields with `items` in order, and `new`: what
-  matches the filter and isn't in the list, except items the person took out.
+  nothing matches. The filter with one choice, `{genre, style, listed: true, none, q}`, is
+  still read.
+- `GET /v1/me/lists/{id}`: the same fields with `items` in order; `new` in one that came in
+  by itself in the last 14 days and that the person has not rated. (`new` of the list is
+  empty here; in `my_lists`, which only reads, it is what would come in.)
 - `PATCH /v1/me/lists/{id}` with any of `name`, `remove` (ids), `add` (ids of the list's
-  mode and year, put at the end), `order` (every id of the list, once) and `position`
+  mode and year, put at the end), `order` (every id of the list, once; those that came in by
+  themselves may be missing and stay at the end) and `position`
   (an id), applied in that order, all or nothing; 204. 409 when `order` or `position`
   doesn't fit the list (it was changed on another device: read it again). A place on a
   removed item moves to the next one. `shared` (true or false, the owner only) opens

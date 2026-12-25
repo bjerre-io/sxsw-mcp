@@ -17,7 +17,7 @@ func rsaJWK(k *rsa.PublicKey, kid string) map[string]string {
 }
 
 // devData: made-up acts, films and speakers for the web app: fourteen acts of 2027 of
-// which some have videos, a Discogs style, figures or nothing at all. 2025 is for new matches.
+// which some have videos, a Discogs style, figures or nothing at all. 2025 is for acts announced later.
 const devData = `
 INSERT INTO artists (year, name, hometown, country, genre, showcase_date, showcase_venue, latest_release, latest_release_date, upcoming_release, upcoming_release_date) VALUES
  (2027, 'Amber Transit', 'Cork', 'Ireland', 'Punk', '2027-03-13', 'Hall B', 'Night Buses', '2026', 'Day Return', 'spring'),
