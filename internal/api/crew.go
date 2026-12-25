@@ -178,21 +178,54 @@ func (a *API) session(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// PUT /v1/me/crew/session {year, mode, item_id, take}: moves the session the person
-// leads; with take, starts one or takes it over. 409 for who doesn't lead.
+// PUT /v1/me/crew/session {year, mode, item_id, queue, take}: moves the session the person
+// leads; with take, starts one or takes it over. queue: the ids of what they go through, for
+// the crew's previous and next. 409 for who doesn't lead.
 func (a *API) lead(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		Year int
-		Mode string
-		Item int64 `json:"item_id"`
-		Take bool
+		Year  int
+		Mode  string
+		Item  int64 `json:"item_id"`
+		Queue []int64
+		Take  bool
 	}
 	if !body(w, r, &b) {
 		return
 	}
 	a.change(w, r, func(ctx context.Context, tx pgx.Tx, sub string) error {
-		return mine.Lead(ctx, tx, sub, b.Year, b.Mode, b.Item, b.Take)
+		return mine.Lead(ctx, tx, sub, b.Year, b.Mode, b.Item, b.Queue, b.Take)
 	})
+}
+
+// PUT /v1/me/crew/session/tv {tv_id}: puts the session the person leads on a TV, null: back.
+func (a *API) sessionTV(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		TV *int64 `json:"tv_id"`
+	}
+	if !body(w, r, &b) {
+		return
+	}
+	a.change(w, r, func(ctx context.Context, tx pgx.Tx, sub string) error { return mine.SessionOnTV(ctx, tx, sub, b.TV) })
+}
+
+// POST /v1/me/crew/session/move {to, from}: on a TV, anybody in the crew goes to the
+// previous or the next one from the item they see. Answers the session; 409 when it has
+// gone on already.
+func (a *API) moveSession(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		To   string
+		From int64
+	}
+	if !body(w, r, &b) {
+		return
+	}
+	var out *mine.Session
+	if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
+		out, err = mine.MoveSession(ctx, tx, sub, b.To, b.From)
+		return err
+	}) {
+		writeOwn(w, http.StatusOK, map[string]any{"session": out})
+	}
 }
 
 // DELETE /v1/me/crew/session: ends it; 409 while somebody else leads.

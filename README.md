@@ -263,10 +263,16 @@ groups are enough. Tables: `lists`, `list_items`, `list_positions`, `ratings`, `
   triage is not what it was then. `DELETE` takes it back.
 - `GET /v1/me/crew/session`: `session`, what the crew listens to together now, or null:
   `leader`, `you` (whether the person leads), `year`, `mode`, `item`, and how many of the
-  `members` have `rated` it, never what. Over when it has not moved for two hours, or when
-  the leader leaves the crew.
-- `PUT /v1/me/crew/session` `{year, mode, item_id, take}`: moves the session the person leads
-  (204); with `take`, starts one or takes over. 409 for who doesn't lead. `DELETE` ends it.
+  `members` have `rated` it, never what. `tv` (`id`, `name`) when it plays on one, else null;
+  then `previous` and `next` say whether there is one to go to. Over when it has not moved for
+  two hours, or when the leader leaves the crew.
+- `PUT /v1/me/crew/session` `{year, mode, item_id, queue, take}`: moves the session the person
+  leads (204); with `take`, starts one or takes over, on the same TV. `queue`: the ids of what
+  they go through, in no answer; left out, it stays. 409 for who doesn't lead. `DELETE` ends it.
+  `PUT …/session/tv` `{tv_id}` puts it on a TV, null: back on the leader's phone.
+- `POST /v1/me/crew/session/move` `{to, from}`: while it plays on a TV, anybody in the crew goes
+  to the `previous` or `next` one from the item they see. Answers `session`; 409 when it has
+  gone on already.
 - `GET /v1/me/showcases?year=&of=me|crew`: `showcases`, the parties with at least two acts on
   their `lineup`, by night, best first. `standing`: `score` (the mean of the best three acts:
   must 2, maybe 1, skip 0; null with fewer than two that count), `musts`, `counted` of

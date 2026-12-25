@@ -68,6 +68,8 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/me/crew/decisions/{kind}/{id}", a.unsettle)
 	mux.HandleFunc("GET /v1/me/crew/session", a.session)
 	mux.HandleFunc("PUT /v1/me/crew/session", a.lead)
+	mux.HandleFunc("PUT /v1/me/crew/session/tv", a.sessionTV)
+	mux.HandleFunc("POST /v1/me/crew/session/move", a.moveSession)
 	mux.HandleFunc("DELETE /v1/me/crew/session", a.endSession)
 	mux.HandleFunc("GET /v1/me/tvs", a.tvs)
 	mux.HandleFunc("POST /v1/me/tvs", a.pairTV)
