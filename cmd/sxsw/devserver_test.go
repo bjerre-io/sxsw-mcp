@@ -35,7 +35,8 @@ import (
 //	{"api": "http://127.0.0.1:…/sxsw/api", "issuer": "http://127.0.0.1:…/", "control": "http://127.0.0.1:…"}
 //
 // control: POST /reset?who=<n> forgets what the people with that number did; POST
-// /announce?name=…&genre=… adds an act to 2025.
+// /announce?name=…&genre=… adds an act to 2025; POST /away?who=<n>&ms=… answers them for so
+// long as the tunnel does while the server restarts.
 func TestDevServer(t *testing.T) {
 	out := os.Getenv("SXSW_DEVSERVER")
 	if out == "" {
@@ -78,7 +79,26 @@ func TestDevServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(mux)
+	var mu sync.Mutex
+	back := map[string]time.Time{} // when the server is there again for the people with that number
+	away := func(who string, d time.Duration) {
+		mu.Lock()
+		defer mu.Unlock()
+		back[who] = time.Now().Add(d)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var c jwt.RegisteredClaims
+		jwt.NewParser().ParseUnverified(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), &c)
+		_, who, _ := strings.Cut(c.Subject, "-")
+		mu.Lock()
+		gone := time.Now().Before(back[who])
+		mu.Unlock()
+		if gone {
+			http.Error(w, "error code: 502", http.StatusBadGateway)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	defer srv.Close()
 
 	control := http.NewServeMux()
@@ -88,9 +108,18 @@ func TestDevServer(t *testing.T) {
 		}
 	}
 	control.HandleFunc("POST /reset", func(w http.ResponseWriter, r *http.Request) {
+		away(r.FormValue("who"), 0)
 		exec(w, r, `WITH a AS (DELETE FROM lists WHERE sub LIKE '%-' || $1),
 			c AS (DELETE FROM crews WHERE created_by LIKE '%-' || $1),
 			t AS (DELETE FROM tvs WHERE sub LIKE '%-' || $1) DELETE FROM ratings WHERE sub LIKE '%-' || $1`, r.FormValue("who"))
+	})
+	control.HandleFunc("POST /away", func(w http.ResponseWriter, r *http.Request) {
+		ms, err := strconv.Atoi(r.FormValue("ms"))
+		if err != nil {
+			http.Error(w, "ms", 400)
+			return
+		}
+		away(r.FormValue("who"), time.Duration(ms)*time.Millisecond)
 	})
 	// What the worker's TV shows, "video state"; off=1 closes YouTube on it, off=0 opens it.
 	control.HandleFunc("POST /tv", func(w http.ResponseWriter, r *http.Request) {
