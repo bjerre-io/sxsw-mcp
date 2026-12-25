@@ -146,12 +146,22 @@ func Record(ctx context.Context, tx pgx.Tx, artist int64, docs []Doc) ([]Outcome
 		if err != nil {
 			return nil, err
 		}
-		// The same page with or without a slash at the end is one page.
-		if err := tx.QueryRow(ctx, `SELECT url FROM artist_docs WHERE artist_id = $1 AND rtrim(url, '/') = rtrim($2, '/') ORDER BY url = $2 DESC LIMIT 1`,
-			artist, d.URL).Scan(&d.URL); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if d.URL, err = stored(ctx, tx, artist, d.URL); err != nil {
 			return nil, err
 		}
 		var id int64
+		// A page that was read before and can't be read for now has not changed its mind.
+		if s := d.HTTPStatus; s != nil && *s >= 400 && *s != 404 && *s != 410 {
+			err := tx.QueryRow(ctx, `UPDATE artist_docs SET checked = current_date
+				WHERE artist_id = $1 AND url = $2 AND checked IS NOT NULL AND coalesce(http_status, 0) < 400 RETURNING id`, artist, d.URL).Scan(&id)
+			if err == nil {
+				ids = append(ids, id)
+				continue
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return nil, err
+			}
+		}
 		if err := tx.QueryRow(ctx, `INSERT INTO artist_docs (artist_id, url, kind, outlet, title, author, published, lang, release, rating,
 			  names_artist, several_acts, contradicts, anchors, found_via, extract, http_status, checked)
 			VALUES ($1, $2, $3, $4, $5, $6, $7::text::date, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, current_date)

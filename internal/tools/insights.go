@@ -102,11 +102,8 @@ func (t *Tools) LastfmTodo(ctx context.Context, req *mcp.CallToolRequest, a Last
 func (t *Tools) ArtistSources(ctx context.Context, req *mcp.CallToolRequest, a ArtistSourcesArgs) (*mcp.CallToolResult, any, error) {
 	out := map[string]any{"name": a.Name, "year": a.Year}
 	err := t.readTx(ctx, func(tx pgx.Tx) error {
-		var id int64
-		if err := tx.QueryRow(ctx, `SELECT id FROM artists WHERE year = $1 AND name = $2`, a.Year, a.Name).Scan(&id); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return errors.New("no such artist; search finds names")
-			}
+		id, err := artistID(ctx, tx, a.Year, a.Name)
+		if err != nil {
 			return err
 		}
 		g, err := artistGenre(ctx, tx, id)

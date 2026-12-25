@@ -469,6 +469,19 @@ func TestSources(t *testing.T) {
 	if page != "Band C (UK)" || how != "person" || !strings.Contains(out["identity"].(string), "kept") {
 		t.Fatalf("person's identity overwritten: %q %q %v", page, how, out)
 	}
+	// and what was read from another page is not stored with it
+	out = ok("record_lastfm", map[string]any{"year": 2027, "name": "Band C", "match": "match", "page": "Band C", "listeners": 99999, "tags": []map[string]any{{"tag": "metal"}}})
+	figures := func() (n int) {
+		pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM artist_stats WHERE artist_id = a.id) + (SELECT count(*) FROM artist_tags WHERE artist_id = a.id) FROM artists a WHERE name = 'Band C'`).Scan(&n)
+		return n
+	}
+	if figures() != 0 || !strings.Contains(mustJSON(out), "Band C (UK)") {
+		t.Errorf("figures of another page: %d, %v", figures(), out)
+	}
+	ok("record_lastfm", map[string]any{"year": 2027, "name": "Band C", "match": "match", "page": "band c (uk)", "listeners": 300})
+	if figures() != 1 {
+		t.Errorf("figures of the settled page: %d", figures())
+	}
 	// refusals
 	for _, bad := range []map[string]any{
 		{"year": 2027, "name": "Nobody", "match": "match", "page": "x"},

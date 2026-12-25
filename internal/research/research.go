@@ -104,6 +104,17 @@ func outletOf(ctx context.Context, tx pgx.Tx, address string) (domain *string, e
 	return domain, err
 }
 
+// stored is the address an act's page is kept under: with or without a slash at the end it
+// is one page.
+func stored(ctx context.Context, tx pgx.Tx, artist int64, address string) (string, error) {
+	err := tx.QueryRow(ctx, `SELECT url FROM artist_docs WHERE artist_id = $1 AND rtrim(url, '/') = rtrim($2, '/') ORDER BY url = $2 DESC LIMIT 1`,
+		artist, address).Scan(&address)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return address, err
+}
+
 const viaMB = "mb-link" // found_via of a page that the act's MusicBrainz entry links to
 
 // Links makes the pages that an act's MusicBrainz entry links to pages to read. One that is
@@ -114,6 +125,9 @@ func Links(ctx context.Context, tx pgx.Tx, artist int64, pages map[string]string
 		address, err := Canonical(address)
 		if err != nil {
 			continue
+		}
+		if address, err = stored(ctx, tx, artist, address); err != nil {
+			return err
 		}
 		addresses = append(addresses, address)
 		outlet, err := outletOf(ctx, tx, address)

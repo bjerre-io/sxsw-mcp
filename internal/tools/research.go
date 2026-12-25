@@ -235,7 +235,7 @@ func (t *Tools) registerResearch(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "record_research", Annotations: w("Record the pages read about an artist"),
 		Description: "Record the web pages read about one artist: address, kind, whether the page names the act, the anchors that tie it to this act (only what the page itself says), and short claims in your own words, never passages. " +
 			"The server decides which pages count: confirmed (two anchors the tracker knows, or linked from the act's MusicBrainz entry), probable (one) or rejected. Labels and members count as anchors once two confirmed pages agree. " +
-			"A page sent again replaces what was stored. Answers with each page's match, the numbered sources for a summary, their inputs_hash and whether a summary is due. Needs the sxsw-write group."}, t.RecordResearch)
+			"A page sent again replaces what was stored, except when it can't be read for now (an http_status other than 404 and 410): then what it said stays. Answers with each page's match, the numbered sources for a summary, their inputs_hash and whether a summary is due. Needs the sxsw-write group."}, t.RecordResearch)
 	mcp.AddTool(s, &mcp.Tool{Name: "record_summary", Annotations: w("Record an artist's summary"),
 		Description: "Store an artist's summary, written only from the numbered sources of record_research or artist_research (the prompt artist_summary says how). Refused, with the reasons, unless every sentence ends in citations and has no name, number or quote that the cited claims lack. " +
 			"Fix it and send it once more with retry true; failing again it is kept as needs_review and not shown. Needs the sxsw-write group."}, t.RecordSummary)

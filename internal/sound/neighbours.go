@@ -2,7 +2,6 @@ package sound
 
 import (
 	"context"
-	"math"
 	"sort"
 
 	"github.com/jackc/pgx/v5"
@@ -30,21 +29,9 @@ func recompute(ctx context.Context, tx pgx.Tx, year int, modelSet string) (int, 
 	vs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (vec, error) {
 		var x vec
 		var e []float32
-		if err := r.Scan(&x.id, &x.name, &e); err != nil {
-			return x, err
-		}
-		x.v = make([]float64, len(e))
-		var n float64
-		for i, f := range e {
-			x.v[i] = float64(f)
-			n += float64(f) * float64(f)
-		}
-		if n = math.Sqrt(n); n > 0 {
-			for i := range x.v {
-				x.v[i] /= n
-			}
-		}
-		return x, nil
+		err := r.Scan(&x.id, &x.name, &e)
+		x.v = unitVec(e)
+		return x, err
 	})
 	if err != nil {
 		return 0, 0, err

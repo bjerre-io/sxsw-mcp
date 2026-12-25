@@ -65,7 +65,7 @@ func artistID(ctx context.Context, tx pgx.Tx, year int, name string) (int64, err
 	var id int64
 	err := tx.QueryRow(ctx, `SELECT id FROM artists WHERE year = $1 AND name = $2`, year, name).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, fmt.Errorf("no artist %q in %d", name, year)
+		return 0, fmt.Errorf("no artist %q in %d; search finds names", name, year)
 	}
 	return id, err
 }
@@ -119,6 +119,10 @@ func (t *Tools) RecordLastfm(ctx context.Context, req *mcp.CallToolRequest, a Re
 		if how != nil && *how == "person" {
 			// A person's identity stands: its match decides what is stored.
 			out["identity"] = "kept (settled by a person)"
+			if *personMatch == "match" && personPage != nil && a.Page != nil && !strings.EqualFold(*personPage, *a.Page) {
+				out["stored"] = fmt.Sprintf("nothing: a person settled the page %q, and this is of %q; look that one up", *personPage, *a.Page)
+				return nil
+			}
 			a.Match = *personMatch
 			if personPage != nil {
 				a.Page = personPage
@@ -286,7 +290,7 @@ func (t *Tools) registerSources(s *mcp.Server) {
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &f, IdempotentHint: true, Title: "Record an artist's Last.fm data"},
 		Description: "Record what Last.fm says about one showcase artist (key: year, name): which page is theirs and how sure (match, shared_name, uncertain, not_found), listeners, plays, top tags in order, similar artists with their match 0-1. " +
 			"Figures, tags, similar artists and top tracks are stored only for match; those stored before are deleted when the page is no longer theirs, or is another one. Replaces the artist's earlier Last.fm tags and similar artists; adds a dated listening snapshot; updates the lastfm_* columns on artists. " +
-			"An identity a person settled (set_artist_id) is kept. Needs the sxsw-write group."}, t.RecordLastfm)
+			"An identity a person settled (set_artist_id) is kept, and nothing is stored from another page than theirs. Needs the sxsw-write group."}, t.RecordLastfm)
 	mcp.AddTool(s, &mcp.Tool{Name: "set_artist_id",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &f, IdempotentHint: true, Title: "Settle an artist's identity in a source"},
 		Description: "Settle which entry in an outside source (musicbrainz, lastfm, deezer, discogs, youtube, youtube_topic) is a showcase artist, as a person decided it. Jobs and routines don't overwrite it, and go on fetching what it says. What was stored from another entry (figures, tags, similar artists, top tracks) is deleted. Needs the sxsw-write group."}, t.SetArtistID)

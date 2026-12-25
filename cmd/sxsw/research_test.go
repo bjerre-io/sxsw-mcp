@@ -117,6 +117,15 @@ func TestResearch(t *testing.T) {
 	if pool.QueryRow(ctx, `SELECT count(*) FROM artist_docs WHERE artist_id = $1`, id).Scan(&n); n != 6 || again["inputs_hash"] != got["inputs_hash"] {
 		t.Fatalf("sent twice: %d rows, %v %v", n, again["inputs_hash"], got["inputs_hash"])
 	}
+	// Not to be read for now: what it said stays. Linked without its slash it is the same page.
+	busy := ok(w, "record_research", j{"year": 2027, "name": name, "docs": []j{page("https://thequietus.com/marigold", j{"names_artist": false, "http_status": 503})}})
+	if x := busy["pages"].([]any)[0].(map[string]any); x["match"] != "confirmed" || busy["inputs_hash"] != got["inputs_hash"] {
+		t.Errorf("busy page: %v", busy)
+	}
+	links(map[string]string{"http://marigold.example": "bio"})
+	if pool.QueryRow(ctx, `SELECT count(*) FROM artist_docs WHERE artist_id = $1`, id).Scan(&n); n != 6 {
+		t.Errorf("a slash made another page: %d", n)
+	}
 	// Words and names of the act's pages only, the most used first.
 	src := ok(r, "artist_sources", j{"year": 2027, "name": name})
 	if tags := mustJSON(src["tags"]); !strings.Contains(tags, `"tag":"motorik","weight":1`) || !strings.Contains(tags, `"tag":"clipped","weight":0.5`) || strings.Contains(tags, "brutal") {
@@ -211,6 +220,10 @@ func TestResearch(t *testing.T) {
 	ok(w, "record_research", j{"year": 2027, "name": name, "docs": []j{page("https://thequietus.com/marigold", j{"contradicts": "the Marigold Static of Ohio"})}})
 	if _, s := read(); s["text"] != nil || s["status"] != "needs_review" || s["current"] != false {
 		t.Errorf("shown with a rejected page: %v", s)
+	}
+	// Gone is gone.
+	if x := ok(w, "record_research", j{"year": 2027, "name": name, "docs": []j{page("https://www.leedspaper.example/marigold", j{"http_status": 404})}}); !strings.Contains(mustJSON(x["pages"]), "rejected") {
+		t.Errorf("a page that is gone: %v", x["pages"])
 	}
 	if code, _, _ := get(t, srv, "/sxsw/api/v1/artists/999999/research", webToken(t, nil)); code != 404 {
 		t.Errorf("unknown artist: %d", code)
