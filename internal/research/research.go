@@ -231,15 +231,95 @@ func (a act) known(anchor string, confirmed []doc) bool {
 	return false
 }
 
+// reports: the page has this label, member, release or track, as an anchor or in a claim.
+func (d doc) reports(kind, value string) bool {
+	f := fold(value)
+	if f == "" {
+		return false
+	}
+	if slices.ContainsFunc(d.anchors, func(x string) bool {
+		k, v, _ := strings.Cut(x, ":")
+		return k == kind && fold(v) == f
+	}) {
+		return true
+	}
+	return slices.ContainsFunc(d.extract.Claims, func(c Claim) bool {
+		in := c.Kind == "label" || c.Kind == "release"
+		if kind == "member" {
+			in = c.Kind == "members"
+		}
+		return in && has(fold(c.Text), f)
+	})
+}
+
+// teachers are the first two pages, of different sites, that both report at least so many of
+// these; good are the pages that are the act's by what was known without them. What they
+// agree on counts for the act's other pages, never for these two: they would confirm each
+// other (D-29).
+func teachers(good []doc, kind string, values []string, atLeast int) (a, b *doc) {
+	for j := range good {
+		for i := range j {
+			n := 0
+			for _, v := range values {
+				if good[i].reports(kind, v) && good[j].reports(kind, v) {
+					n++
+				}
+			}
+			if n >= atLeast && host(good[i].url) != host(good[j].url) {
+				return &good[i], &good[j]
+			}
+		}
+	}
+	return nil, nil
+}
+
+// learn adds to a page's anchors what two other pages agree on: a label, a release or a
+// track, and members when there are two or more of them, as one anchor (line-ups change).
+func (d *doc) learn(good []doc, kinds map[string]bool, unknown []string) (left []string) {
+	from := func(kind string, values []string, atLeast int) string {
+		a, b := teachers(good, kind, values, atLeast)
+		if a == nil || a.id == d.id || b.id == d.id {
+			return ""
+		}
+		return fmt.Sprintf(" (learned from %s and %s)", host(a.url), host(b.url))
+	}
+	members := []string{}
+	for _, x := range unknown {
+		kind, value, _ := strings.Cut(x, ":")
+		switch kind {
+		case "member":
+			members = append(members, value)
+			continue
+		case "label", "release", "track":
+			if why := from(kind, []string{value}, 1); why != "" {
+				kinds[x] = true
+				d.reasons = append(d.reasons, x+why)
+				continue
+			}
+		}
+		left = append(left, x)
+	}
+	if why := from("member", members, 2); why != "" {
+		kinds["members"] = true
+		d.reasons = append(d.reasons, "members: "+strings.Join(members, ", ")+why)
+		return left
+	}
+	for _, m := range members {
+		left = append(left, "member:"+m)
+	}
+	return left
+}
+
 // judge works out which pages are the act's, from the start each time: first from what the
-// tracker knows, then with the labels and members that confirmed pages agree on.
+// tracker knows, then with the labels and members that confirmed pages agree on, and last,
+// once, with what two pages that are already the act's agree on.
 func (a act) judge(docs []doc) (unknown map[int64][]string) {
 	wikidata := slices.ContainsFunc(docs, func(d doc) bool { return under(host(d.url), "wikidata.org") && val(d.via) == viaMB })
 	linked := func(d doc) bool {
 		return val(d.via) == viaMB || slices.Contains(a.linked, d.url) || wikidata && under(host(d.url), "wikipedia.org")
 	}
-	var confirmed []doc
-	for {
+	var confirmed, good []doc
+	for last := false; ; {
 		unknown = map[int64][]string{}
 		next := []doc{}
 		for i := range docs {
@@ -264,6 +344,9 @@ func (a act) judge(docs []doc) (unknown map[int64][]string) {
 				}
 				unknown[d.id] = append(unknown[d.id], x)
 			}
+			if last && unknown[d.id] != nil {
+				unknown[d.id] = d.learn(good, kinds, unknown[d.id])
+			}
 			if kinds["place"] {
 				elsewhere = ""
 			}
@@ -287,8 +370,17 @@ func (a act) judge(docs []doc) (unknown map[int64][]string) {
 				d.match = "rejected"
 			}
 		}
-		if len(next) <= len(confirmed) {
+		if last {
 			return unknown
+		}
+		if len(next) <= len(confirmed) {
+			last = true
+			for _, d := range docs {
+				if d.match == "confirmed" || d.match == "probable" {
+					good = append(good, d)
+				}
+			}
+			continue
 		}
 		confirmed = next
 	}
