@@ -8,6 +8,7 @@ import (
 
 	"github.com/bjerre-io/sxsw-mcp/internal/items"
 	"github.com/bjerre-io/sxsw-mcp/internal/mine"
+	"github.com/bjerre-io/sxsw-mcp/internal/store"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -28,12 +29,7 @@ func (a *API) me(w http.ResponseWriter, r *http.Request, write bool, f func(ctx 
 	run := func(tx pgx.Tx) error { return f(ctx, tx, sub) }
 	var err error
 	if write {
-		err = pgx.BeginFunc(ctx, a.DB, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = '"+statementTimeout+"'"); err != nil {
-				return err
-			}
-			return run(tx)
-		})
+		err = store.WriteTx(ctx, a.DB, statementTimeout, run)
 	} else {
 		err = a.readTx(ctx, run)
 	}

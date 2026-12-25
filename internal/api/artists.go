@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"sort"
-	"strconv"
 
 	"github.com/bjerre-io/sxsw-mcp/internal/auth"
 	"github.com/bjerre-io/sxsw-mcp/internal/genre"
@@ -58,7 +57,7 @@ const artistCardSQL = `
 	  'links', (` + linksSQL + `),
 	  'bills', (` + billsSQL + `),
 	  'thumbnail', (SELECT 'https://i.ytimg.com/vi/' || video_id || '/mqdefault.jpg' FROM artist_videos
-	    WHERE artist_id = a.id AND NOT hidden ORDER BY array_position(array['sxsw','popular','live'], kind), rank LIMIT 1))
+	    WHERE artist_id = a.id AND NOT hidden ORDER BY ` + items.VideoOrder + ` LIMIT 1))
 	FROM artists a WHERE a.id = $1`
 
 // linksSQL: where else artist $1 can be heard, places to listen first: its own pages, and
@@ -100,14 +99,13 @@ func (a *API) hideVideo(w http.ResponseWriter, r *http.Request) {
 // (the Discogs genre/style block), sound (features and sound line, no tracks) and
 // sound_neighbours. 404 for an unknown artist.
 func (a *API) artist(w http.ResponseWriter, r *http.Request) {
-	n, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || n <= 0 {
-		writeErr(w, http.StatusBadRequest, "bad_request", "id: want a positive integer")
+	n, ok := pathID(w, r)
+	if !ok {
 		return
 	}
 	ctx := r.Context()
 	var card map[string]any
-	err = a.readTx(ctx, func(tx pgx.Tx) error {
+	err := a.readTx(ctx, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, artistCardSQL, n).Scan(&card); err != nil {
 			return err
 		}
@@ -133,8 +131,7 @@ func (a *API) artist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		a.Log.Error("api query", "path", r.URL.Path, "err", err)
-		writeErr(w, http.StatusInternalServerError, "server_error", "query failed")
+		a.fail(w, r, err)
 		return
 	}
 	writeJSON(w, card)
@@ -254,8 +251,7 @@ func (a *API) facets(w http.ResponseWriter, r *http.Request) {
 		return rows.Err()
 	})
 	if err != nil {
-		a.Log.Error("api query", "path", r.URL.Path, "err", err)
-		writeErr(w, http.StatusInternalServerError, "server_error", "query failed")
+		a.fail(w, r, err)
 		return
 	}
 	genres := make([]*facetGenre, 0, len(byGenre))

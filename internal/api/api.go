@@ -1,5 +1,6 @@
-// Package api: the JSON API over the tracker for sxsw-web (sxsw.bjerre.io). It writes
-// only a person's own lists and ratings (/v1/me, me.go); the tracker is read-only here.
+// Package api: the JSON API over the tracker for sxsw-web (sxsw.bjerre.io). Under /v1/me it
+// writes what is a person's or their crew's: lists, ratings, decisions, TVs. The tracker is
+// read-only here, but for dropping a wrong clip, which needs the write group.
 // Resource-shaped and versioned (/v1/venues, /v1/parties, ...), not shaped for one
 // page, so later pages reuse it. Each route names its columns: notes, sources and
 // source keys stay out unless a page needs them.
@@ -15,14 +16,17 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/bjerre-io/sxsw-mcp/internal/items"
 	"github.com/bjerre-io/sxsw-mcp/internal/lounge"
+	"github.com/bjerre-io/sxsw-mcp/internal/parties"
 	"github.com/bjerre-io/sxsw-mcp/internal/research"
+	"github.com/bjerre-io/sxsw-mcp/internal/store"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
-	statementTimeout = "5s"
+	statementTimeout = 5 * time.Second
 	partyCap         = 1000
 )
 
@@ -106,8 +110,7 @@ func (a *API) serve(w http.ResponseWriter, r *http.Request, sql string, args ...
 		return tx.QueryRow(r.Context(), sql, args...).Scan(&body)
 	})
 	if err != nil {
-		a.Log.Error("api query", "path", r.URL.Path, "err", err)
-		writeErr(w, http.StatusInternalServerError, "server_error", "query failed")
+		a.fail(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -118,15 +121,7 @@ func (a *API) serve(w http.ResponseWriter, r *http.Request, sql string, args ...
 }
 
 func (a *API) readTx(ctx context.Context, f func(pgx.Tx) error) error {
-	tx, err := a.DB.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
-	if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = '"+statementTimeout+"'"); err != nil {
-		return err
-	}
-	return f(tx)
+	return store.ReadTx(ctx, a.DB, statementTimeout, f)
 }
 
 // --- parameters
@@ -246,21 +241,14 @@ func (a *API) parties(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.serve(w, r, `
-		WITH day AS (
-		  SELECT p.*,
-		         p.event_date + p.start_time AS s,
-		         CASE WHEN p.end_time IS NULL THEN p.event_date + p.start_time + interval '3 hours'
-		              WHEN p.end_time <= p.start_time THEN (p.event_date + 1) + p.end_time
-		              ELSE p.event_date + p.end_time END AS e
-		  FROM parties p
-		  WHERE p.year = $1 AND ($2::date IS NULL OR p.event_date = $2)),
+		WITH `+parties.Day+`,
 		sel AS (
 		  SELECT * FROM day
 		  WHERE ($6 OR status <> 'cancelled')
 		    AND ($3::bigint IS NULL OR venue_id = $3)
-		    AND (NOT $4 OR lower(free) LIKE 'yes%')
-		    AND (NOT $5 OR lower(badge_required) LIKE 'no%')
-		  ORDER BY event_date NULLS LAST, start_time NULLS LAST, name
+		    AND (NOT $4 OR `+parties.Free+`)
+		    AND (NOT $5 OR `+parties.NoBadge+`)
+		  ORDER BY `+parties.Order+`
 		  LIMIT `+strconv.Itoa(partyCap+1)+`),
 		rows AS (
 		  SELECT jsonb_build_object(
@@ -272,11 +260,8 @@ func (a *API) parties(w http.ResponseWriter, r *http.Request) {
 		    'rsvp_required', p.rsvp_required, 'rsvp_platform', p.rsvp_platform,
 		    'url', p.url, 'status', p.status,
 		    'overlaps', coalesce((
-		      SELECT jsonb_agg(jsonb_build_object('id', o.id, 'name', o.name) ORDER BY o.s, o.name)
-		      FROM day o
-		      WHERE o.id <> p.id AND o.event_date = p.event_date AND o.status <> 'cancelled'
-		        AND o.s < p.e AND p.s < o.e), '[]')) AS j,
-		    row_number() OVER (ORDER BY p.event_date NULLS LAST, p.start_time NULLS LAST, p.name) AS n
+		      SELECT jsonb_agg(jsonb_build_object('id', o.id, 'name', o.name) ORDER BY o.s, o.name) `+parties.Overlapping+`), '[]')) AS j,
+		    row_number() OVER (ORDER BY `+parties.Order+`) AS n
 		  FROM sel p)
 		SELECT jsonb_build_object(
 		  'year', $1::int,
@@ -288,23 +273,7 @@ func (a *API) parties(w http.ResponseWriter, r *http.Request) {
 // GET /v1/artists/{id}/videos: the artist's YouTube links (SXSW's pick, popular, live),
 // in the order to show them; 404 for an unknown artist.
 func (a *API) artistVideos(w http.ResponseWriter, r *http.Request) {
-	n, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || n <= 0 {
-		writeErr(w, http.StatusBadRequest, "bad_request", "id: want a positive integer")
-		return
-	}
-	var exists bool
-	if err := a.readTx(r.Context(), func(tx pgx.Tx) error {
-		return tx.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM artists WHERE id = $1)`, n).Scan(&exists)
-	}); err != nil {
-		writeErr(w, http.StatusInternalServerError, "server_error", "query failed")
-		return
-	}
-	if !exists {
-		writeErr(w, http.StatusNotFound, "not_found", "no such artist")
-		return
-	}
-	a.serve(w, r, `SELECT jsonb_build_object('artist_id', $1::bigint, 'videos', (`+videosSQL+`))`, n)
+	a.one(w, r, "artist", `SELECT jsonb_build_object('artist_id', id, 'videos', (`+videosSQL+`)) FROM artists WHERE id = $1`)
 }
 
 // videosSQL: an artist's ($1) visible YouTube links as a JSON array, in the order to
@@ -313,7 +282,7 @@ const videosSQL = `
 		SELECT coalesce(jsonb_agg(jsonb_build_object(
 		  'video_id', video_id, 'kind', kind, 'title', title, 'channel', channel_title, 'views', views,
 		  'duration_s', duration_s, 'published', published, 'track', track, 'how', how)
-		  ORDER BY array_position(array['sxsw','popular','live'], kind), rank), '[]')
+		  ORDER BY ` + items.VideoOrder + `), '[]')
 		FROM artist_videos WHERE artist_id = $1 AND NOT hidden`
 
 // GET /v1/artists/{id}/research: the cited summary and the pages about the act.
@@ -331,7 +300,7 @@ func (a *API) artistResearch(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeErr(w, http.StatusNotFound, "not_found", "no such artist")
 	case err != nil:
-		writeErr(w, http.StatusInternalServerError, "server_error", "query failed")
+		a.fail(w, r, err)
 	default:
 		writeJSON(w, out)
 	}

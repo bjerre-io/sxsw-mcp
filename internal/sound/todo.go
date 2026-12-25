@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/bjerre-io/sxsw-mcp/internal/store"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -136,20 +137,19 @@ func (s *Service) Status(ctx context.Context) (map[string]any, error) {
 	if year == 0 {
 		return out, nil
 	}
-	tx, err := s.DB.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
 	var analysed, ok, due, without int
-	if err := tx.QueryRow(ctx, dueSQL+`
+	var sets []string
+	if err := store.ReadTx(ctx, s.DB, statementTimeout, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, dueSQL+`
 		SELECT count(*) FILTER (WHERE analysed IS NOT NULL), count(*) FILTER (WHERE status = 'ok'),
 		       count(*) FILTER (WHERE reason NOT IN ('', 'no_source')), count(*) FILTER (WHERE reason = 'no_source')
 		FROM due`, year).Scan(&analysed, &ok, &due, &without); err != nil {
-		return nil, err
-	}
-	sets, err := modelSets(ctx, tx, year)
-	if err != nil {
+			return err
+		}
+		var err error
+		sets, err = modelSets(ctx, tx, year)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	out["year"] = year

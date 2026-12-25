@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -193,15 +194,35 @@ func run(log *slog.Logger) error {
 	}
 
 	srv := &http.Server{Addr: env("LISTEN", "127.0.0.1:8105"), Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	go func() {
-		<-ctx.Done()
-		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		srv.Shutdown(sctx)
-	}()
-	log.Info("listening", "addr", srv.Addr, "resource", public, "version", version)
-	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+	ln, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
 		return err
+	}
+	log.Info("listening", "addr", srv.Addr, "resource", public, "version", version)
+	return serve(ctx, srv, ln, 10*time.Second)
+}
+
+// serve answers requests until ctx ends, then lets those under way finish, for grace at most.
+func serve(ctx context.Context, srv *http.Server, ln net.Listener, grace time.Duration) error {
+	stopped := make(chan error, 1)
+	failed := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-failed:
+			return
+		}
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grace)
+		defer cancel()
+		stopped <- srv.Shutdown(sctx)
+	}()
+	// Serve returns as soon as Shutdown begins, not when it is done.
+	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+		close(failed)
+		return err
+	}
+	if err := <-stopped; err != nil {
+		return fmt.Errorf("requests cut off at shutdown: %w", err)
 	}
 	return nil
 }

@@ -178,6 +178,9 @@ func TestTogether(t *testing.T) {
 	sees(cy, "waiting Ada Post - -; waiting Bram Punk - -; waiting Cleo Nothing - -; waiting Finn Rock - -")
 	sees(ann, "agreed Cleo Nothing 0.5 must; waiting Ada Post 2 -; waiting Bram Punk 1.5 -; waiting Finn Rock - -")
 	want(409, cy, "PUT", cleo, j{"triage": "skip"})
+	// What is settled can be changed all the same, by whoever has rated it.
+	want(204, ben, "PUT", cleo, j{"triage": "maybe"})
+	sees(ann, "agreed Cleo Nothing 0.5 maybe; waiting Ada Post 2 -; waiting Bram Punk 1.5 -; waiting Finn Rock - -")
 
 	// Leaving stops the sharing at once, both ways.
 	want(204, ben, "DELETE", "/me/crew", nil)

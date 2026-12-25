@@ -156,6 +156,7 @@ func (s *Service) Now(screen string) *State {
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	x.used = time.Now() // somebody has the remote open
 	if x.over || x.now.State == "" {
 		return nil
 	}

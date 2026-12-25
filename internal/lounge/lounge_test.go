@@ -140,3 +140,23 @@ func TestLeftAlone(t *testing.T) {
 	tv.Drop()
 	eventually(t, "still connected", func() bool { return s.Now(loungetest.Screen) == nil })
 }
+
+// While somebody looks at the remote the connection stays, without a command.
+func TestWatchedIsUsed(t *testing.T) {
+	s, _, _, _ := start(t)
+	if _, err := s.Play(context.Background(), loungetest.Screen, "aaaaaaaaaaa"); err != nil {
+		t.Fatal(err)
+	}
+	x := s.open[loungetest.Screen]
+	x.mu.Lock()
+	x.used = time.Now().Add(-time.Hour)
+	x.mu.Unlock()
+	if s.Now(loungetest.Screen) == nil {
+		t.Fatal("nothing is on")
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if time.Since(x.used) > time.Minute {
+		t.Error("asking what is on doesn't count as use")
+	}
+}

@@ -232,6 +232,25 @@ func TestAPIParties(t *testing.T) {
 		t.Fatalf("free at hall b: %s", mustJSON(m))
 	}
 
+	// The list_parties tool goes by the same: past midnight, and the whole day.
+	s, err := connect(t, srv, token(t, nil, key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	out, _ := call(t, s, "list_parties", map[string]any{"year": 2027, "date": "2027-03-14", "free": true})
+	tool := map[string]string{}
+	for _, p := range out["rows"].([]any) {
+		p := p.(map[string]any)
+		tool[p["name"].(string)] = mustJSON(p["overlaps"])
+		if p["e"] != nil || p["search"] != nil {
+			t.Errorf("list_parties shows its own columns: %s", mustJSON(p))
+		}
+	}
+	if tool["After Hours"] != `["Late Static"]` || tool["Late Static"] != "" {
+		t.Errorf("list_parties: %v", tool)
+	}
+
 	// Cancelled ones: left out, and not counted as overlaps, unless asked for.
 	pool.Exec(context.Background(), `UPDATE parties SET status = 'cancelled' WHERE source_key = 'late-static'`)
 	_, _, m = get(t, srv, "/sxsw/api/v1/parties?year=2027&date=2027-03-14", tok)

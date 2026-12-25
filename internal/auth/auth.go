@@ -104,6 +104,12 @@ func anyOf(have, want []string) bool {
 	return slices.ContainsFunc(have, func(g string) bool { return slices.Contains(want, g) })
 }
 
+// who the token is for, and what their groups let them do.
+func (v *Verifier) who(c *Claims) *Who {
+	write := anyOf(c.Groups, v.cfg.WriteGroups)
+	return &Who{Subject: c.Subject, Email: c.Email, Client: c.Azp, CanRead: write || anyOf(c.Groups, v.cfg.ReadGroups), CanWrite: write}
+}
+
 // Middleware: 401 with resource_metadata (the SDK's) for a missing or invalid token,
 // 403 for a valid token outside the read groups.
 func (v *Verifier) Middleware(resourceMetadataURL string) func(http.Handler) http.Handler {
@@ -125,13 +131,7 @@ func (v *Verifier) Middleware(resourceMetadataURL string) func(http.Handler) htt
 	return func(next http.Handler) http.Handler {
 		return bearer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			c := mcpauth.TokenInfoFromContext(r.Context()).Extra["claims"].(*Claims)
-			who := &Who{
-				Subject:  c.Subject,
-				Email:    c.Email,
-				Client:   c.Azp,
-				CanRead:  anyOf(c.Groups, v.cfg.ReadGroups) || anyOf(c.Groups, v.cfg.WriteGroups),
-				CanWrite: anyOf(c.Groups, v.cfg.WriteGroups),
-			}
+			who := v.who(c)
 			if !who.CanRead {
 				w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer error="insufficient_scope", resource_metadata=%q`, resourceMetadataURL))
 				http.Error(w, "not allowed", http.StatusForbidden)
@@ -170,13 +170,7 @@ func (v *Verifier) JSONMiddleware(next http.Handler) http.Handler {
 			fail(w, http.StatusUnauthorized, "invalid_token", "token rejected")
 			return
 		}
-		who := &Who{
-			Subject:  c.Subject,
-			Email:    c.Email,
-			Client:   c.Azp,
-			CanRead:  anyOf(c.Groups, v.cfg.ReadGroups) || anyOf(c.Groups, v.cfg.WriteGroups),
-			CanWrite: anyOf(c.Groups, v.cfg.WriteGroups),
-		}
+		who := v.who(c)
 		if !who.CanRead {
 			fail(w, http.StatusForbidden, "insufficient_scope", "not allowed")
 			return

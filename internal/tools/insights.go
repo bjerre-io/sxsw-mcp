@@ -7,6 +7,7 @@ import (
 
 	"github.com/bjerre-io/sxsw-mcp/internal/enrich"
 	"github.com/bjerre-io/sxsw-mcp/internal/genre"
+	"github.com/bjerre-io/sxsw-mcp/internal/items"
 	"github.com/bjerre-io/sxsw-mcp/internal/research"
 	"github.com/bjerre-io/sxsw-mcp/internal/sound"
 
@@ -133,7 +134,7 @@ func (t *Tools) ArtistSources(ctx context.Context, req *mcp.CallToolRequest, a A
 			{"tags", `SELECT source, tag, round(weight::numeric, 2) AS weight FROM artist_tags WHERE artist_id = $1 ORDER BY source, weight DESC`},
 			{"similar", `SELECT source, other_name, round(weight::numeric, 2) AS weight FROM artist_similar WHERE artist_id = $1 ORDER BY source, weight DESC LIMIT 30`},
 			{"videos", `SELECT kind, rank, 'https://www.youtube.com/watch?v=' || video_id AS url, title, channel_title, views, duration_s, track, how, hidden
-				FROM artist_videos WHERE artist_id = $1 ORDER BY hidden, array_position(array['sxsw','popular','live'], kind), rank`},
+				FROM artist_videos WHERE artist_id = $1 ORDER BY hidden, ` + items.VideoOrder},
 			{"showcase_links", `SELECT other, source, round(weight::numeric, 2) AS weight FROM showcase_links WHERE year = $1 AND artist = $2
 				UNION SELECT artist, source, round(weight::numeric, 2) FROM showcase_links WHERE year = $1 AND other = $2 ORDER BY 3 DESC`},
 		}

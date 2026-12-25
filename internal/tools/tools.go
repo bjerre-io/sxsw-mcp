@@ -6,20 +6,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/bjerre-io/sxsw-mcp/internal/enrich"
-	"github.com/bjerre-io/sxsw-mcp/internal/sound"
 	"log/slog"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/bjerre-io/sxsw-mcp/internal/enrich"
+	"github.com/bjerre-io/sxsw-mcp/internal/parties"
+	"github.com/bjerre-io/sxsw-mcp/internal/sound"
+	"github.com/bjerre-io/sxsw-mcp/internal/store"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const (
-	statementTimeout = "5s"
+	statementTimeout = 5 * time.Second
 	queryRowCap      = 500
 	listCap          = 200
 )
@@ -53,19 +55,7 @@ type Tools struct {
 
 // readTx runs f in a READ ONLY transaction with the statement timeout.
 func (t *Tools) readTx(ctx context.Context, f func(pgx.Tx) error) error {
-	return readOnly(ctx, t.DB, f)
-}
-
-func readOnly(ctx context.Context, db *pgxpool.Pool, f func(pgx.Tx) error) error {
-	tx, err := db.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
-	if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = '"+statementTimeout+"'"); err != nil {
-		return err
-	}
-	return f(tx)
+	return store.ReadTx(ctx, t.DB, statementTimeout, f)
 }
 
 // jsonRows collects a query whose single column is a json(b) row.
@@ -285,21 +275,12 @@ func (t *Tools) ListParties(ctx context.Context, _ *mcp.CallToolRequest, a Parti
 		}
 		date = &d
 	}
-	// overlaps: other parties the same day whose times intersect this one's.
-	const sql = `
-		WITH p AS (
-		  SELECT * FROM parties
-		  WHERE year = $1 AND ($2::date IS NULL OR event_date = $2)
-		    AND (NOT $3 OR lower(free) LIKE 'yes%')
-		    AND (NOT $4 OR lower(badge_required) LIKE 'no%')
-		    AND ($5 OR status <> 'cancelled'))
-		SELECT (to_jsonb(p) - 'search') || jsonb_build_object('overlaps', coalesce((
-		  SELECT jsonb_agg(o.name ORDER BY o.start_time) FROM p o
-		  WHERE o.id <> p.id AND o.event_date = p.event_date
-		    AND o.start_time < coalesce(p.end_time, p.start_time + interval '3 hours')
-		    AND p.start_time < coalesce(o.end_time, o.start_time + interval '3 hours')), '[]'))
-		FROM p ORDER BY event_date NULLS LAST, start_time NULLS LAST, name
-		LIMIT 501`
+	const sql = `WITH ` + parties.Day + `
+		SELECT (to_jsonb(p) - '{search,s,e}'::text[]) || jsonb_build_object('overlaps', coalesce((
+		  SELECT jsonb_agg(o.name ORDER BY o.s, o.name) ` + parties.Overlapping + `), '[]'))
+		FROM day p
+		WHERE (NOT $3 OR ` + parties.Free + `) AND (NOT $4 OR ` + parties.NoBadge + `) AND ($5 OR status <> 'cancelled')
+		ORDER BY ` + parties.Order + ` LIMIT 501`
 	var rows []json.RawMessage
 	var more bool
 	err := t.readTx(ctx, func(tx pgx.Tx) error {
@@ -311,7 +292,7 @@ func (t *Tools) ListParties(ctx context.Context, _ *mcp.CallToolRequest, a Parti
 		return toolError(err)
 	}
 	return result(map[string]any{"rows": rows, "truncated": more,
-		"note": "overlaps: same day, times intersect; a party without an end time counts as 3 hours."})
+		"note": "overlaps: other parties of the same day, not cancelled, whose times intersect, also those that free or no_badge leave out; one without an end time counts as 3 hours, and an end before the start is past midnight."})
 }
 
 // --- query
@@ -334,7 +315,7 @@ func (t *Tools) Query(ctx context.Context, _ *mcp.CallToolRequest, a QueryArgs) 
 	// several, and the wrapper needs a query anyway.
 	var rows []json.RawMessage
 	var more bool
-	err := readOnly(ctx, t.Read, func(tx pgx.Tx) error {
+	err := store.ReadTx(ctx, t.Read, statementTimeout, func(tx pgx.Tx) error {
 		var err error
 		rows, more, err = jsonRows(ctx, tx, queryRowCap,
 			fmt.Sprintf("SELECT to_jsonb(q) - 'search' FROM (%s\n) q LIMIT %d", q, queryRowCap+1))

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/bjerre-io/sxsw-mcp/internal/items"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -77,7 +78,7 @@ func Screen(ctx context.Context, tx pgx.Tx, sub string, id int64) (screen string
 // Clip of an artist that may be played: the one asked for, or the card's first.
 func Clip(ctx context.Context, tx pgx.Tx, artist int64, video string) (string, error) {
 	err := tx.QueryRow(ctx, `SELECT video_id FROM artist_videos WHERE artist_id = $1 AND NOT hidden AND ($2 = '' OR video_id = $2)
-		ORDER BY array_position(array['sxsw','popular','live'], kind), rank LIMIT 1`, artist, video).Scan(&video)
+		ORDER BY `+items.VideoOrder+` LIMIT 1`, artist, video).Scan(&video)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}

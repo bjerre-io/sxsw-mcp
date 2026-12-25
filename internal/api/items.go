@@ -40,7 +40,7 @@ func subject(w http.ResponseWriter, r *http.Request) (string, bool) {
 func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	n, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || n <= 0 {
-		writeErr(w, http.StatusBadRequest, "bad_request", "id: want a positive integer")
+		writeErr(w, http.StatusBadRequest, "invalid_request", "id: want a positive integer")
 		return 0, false
 	}
 	return n, true

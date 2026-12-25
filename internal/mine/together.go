@@ -332,7 +332,8 @@ func refill(ctx context.Context, tx pgx.Tx, id int64, ids []int64) error {
 }
 
 // Settle sets the crew's decision on an item everyone in it has rated, and not alike;
-// one that is there can always be changed. Nobody's own rating is touched.
+// one that is there can be changed by whoever has rated it, also when somebody else has not
+// (they joined later, or cleared theirs). Nobody's own rating is touched.
 func Settle(ctx context.Context, tx pgx.Tx, sub, kind string, id int64, triage string, note *string) error {
 	if _, ok := value[triage]; !ok {
 		return items.Invalid("triage: want must, maybe or skip")
@@ -354,7 +355,9 @@ func Settle(ctx context.Context, tx pgx.Tx, sub, kind string, id int64, triage s
 		based[s] = o.triage
 	}
 	switch l := look(k.crew, sub, k.ratings[id], k.decisions[id]); {
-	case len(k.crew) < 2 || len(based) < len(k.crew):
+	case l.ForYou:
+		return Conflict("rate it yourself first")
+	case l.Decision == nil && (len(k.crew) < 2 || len(based) < len(k.crew)):
 		return Conflict("everyone in the crew has to rate it first")
 	case l.Group == Agreed && l.Decision == nil:
 		return Conflict("you agree already")

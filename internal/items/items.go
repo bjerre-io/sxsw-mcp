@@ -100,7 +100,7 @@ var selects = map[string]string{
 		       a.hometown AS detail, a.country,
 		       (SELECT 'https://i.ytimg.com/vi/' || video_id || '/mqdefault.jpg' FROM artist_videos
 		        WHERE artist_id = a.id AND NOT hidden
-		        ORDER BY array_position(array['sxsw','popular','live'], kind), rank LIMIT 1) AS thumbnail,
+		        ORDER BY ` + VideoOrder + ` LIMIT 1) AS thumbnail,
 		       g.genre AS g, g.style, CASE WHEN g.genre IS NULL THEN a.genre END AS listed,
 		       (SELECT listeners FROM artist_stats WHERE artist_id = a.id AND source = 'lastfm'
 		        ORDER BY taken DESC LIMIT 1)::bigint AS weight,

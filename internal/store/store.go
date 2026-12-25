@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"embed"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -50,6 +51,25 @@ func OpenRead(ctx context.Context, dsn, password string) (*pgxpool.Pool, error) 
 	// Nothing a query sets or locks for its session is there for the next one.
 	cfg.AfterRelease = func(*pgx.Conn) bool { return false }
 	return pgxpool.NewWithConfig(ctx, cfg)
+}
+
+// ReadTx runs f in a READ ONLY transaction in which no statement takes longer than limit.
+func ReadTx(ctx context.Context, db *pgxpool.Pool, limit time.Duration, f func(pgx.Tx) error) error {
+	return limited(ctx, db, pgx.TxOptions{AccessMode: pgx.ReadOnly}, limit, f)
+}
+
+// WriteTx runs f in a transaction with the same limit, and keeps what it did unless it fails.
+func WriteTx(ctx context.Context, db *pgxpool.Pool, limit time.Duration, f func(pgx.Tx) error) error {
+	return limited(ctx, db, pgx.TxOptions{}, limit, f)
+}
+
+func limited(ctx context.Context, db *pgxpool.Pool, o pgx.TxOptions, limit time.Duration, f func(pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, db, o, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL statement_timeout = %d", limit.Milliseconds())); err != nil {
+			return err
+		}
+		return f(tx)
+	})
 }
 
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {

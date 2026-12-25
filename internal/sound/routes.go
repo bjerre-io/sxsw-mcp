@@ -14,12 +14,13 @@ import (
 
 	"github.com/bjerre-io/sxsw-mcp/internal/auth"
 	"github.com/bjerre-io/sxsw-mcp/internal/genre"
+	"github.com/bjerre-io/sxsw-mcp/internal/store"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const (
-	statementTimeout = "15s"
+	statementTimeout = 15 * time.Second
 	maxBody          = 1 << 20
 	todoCap          = 2000
 )
@@ -58,21 +59,6 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeErr(w http.ResponseWriter, status int, code, desc string) {
 	writeJSON(w, status, map[string]string{"error": code, "error_description": desc})
-}
-
-func (s *Service) tx(ctx context.Context, opts pgx.TxOptions, f func(pgx.Tx) error) error {
-	tx, err := s.DB.BeginTx(ctx, opts)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
-	if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = '"+statementTimeout+"'"); err != nil {
-		return err
-	}
-	if err := f(tx); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
 }
 
 type httpErr struct {
@@ -154,7 +140,7 @@ func (s *Service) todo(w http.ResponseWriter, r *http.Request) {
 		limit = min(n, todoCap)
 	}
 	var out *Todo
-	err = s.tx(r.Context(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err = store.ReadTx(r.Context(), s.DB, statementTimeout, func(tx pgx.Tx) error {
 		var err error
 		out, err = todo(r.Context(), tx, year, limit)
 		return err
@@ -214,7 +200,7 @@ func (s *Service) runs(w http.ResponseWriter, r *http.Request) {
 		notes += "; " + n
 	}
 	var id int64
-	err := s.tx(r.Context(), pgx.TxOptions{}, func(tx pgx.Tx) error {
+	err := store.WriteTx(r.Context(), s.DB, statementTimeout, func(tx pgx.Tx) error {
 		return tx.QueryRow(r.Context(), `INSERT INTO refresh_log (category, added, changed, notes) VALUES ($1, $2, $3, $4) RETURNING id`,
 			Category, rr.Analysed, rr.Errors, notes).Scan(&id)
 	})
@@ -386,7 +372,7 @@ func (s *Service) result(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := map[string]any{"artist_id": artistID, "status": res.Status, "model_set": res.ModelSet}
-	err = s.tx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	err = store.WriteTx(ctx, s.DB, statementTimeout, func(tx pgx.Tx) error {
 		var year int
 		if err := tx.QueryRow(ctx, `SELECT year FROM artists WHERE id = $1`, artistID).Scan(&year); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {

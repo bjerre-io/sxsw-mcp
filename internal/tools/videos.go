@@ -54,7 +54,7 @@ func (t *Tools) ArtistVideos(ctx context.Context, req *mcp.CallToolRequest, a Ar
 			                ELSE 'added by a person' END AS why,
 			       taken::text AS refreshed
 			FROM artist_videos WHERE artist_id = $1 AND NOT hidden
-			ORDER BY array_position(array['sxsw','popular','live'], kind), rank`, id)
+			ORDER BY `+items.VideoOrder, id)
 		if err != nil {
 			return err
 		}

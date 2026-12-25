@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/bjerre-io/sxsw-mcp/internal/auth"
+	"github.com/bjerre-io/sxsw-mcp/internal/store"
 	"github.com/jackc/pgx/v5"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -251,12 +252,7 @@ func (t *Tools) upsert(ctx context.Context, req *mcp.CallToolRequest, table stri
 }
 
 func (t *Tools) writeTx(ctx context.Context, f func(pgx.Tx) error) error {
-	return pgx.BeginFunc(ctx, t.DB, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout = '"+statementTimeout+"'"); err != nil {
-			return err
-		}
-		return f(tx)
-	})
+	return store.WriteTx(ctx, t.DB, statementTimeout, f)
 }
 
 func (t *Tools) columnTypes(ctx context.Context, table string) (map[string]string, error) {
