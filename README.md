@@ -189,8 +189,8 @@ For the web app (sxsw-web). It's off unless `API_PREFIX` is set (the fleet uses
   else session type): `year`, `mode`, `items`, `genres` (`genre`, `count`) and `none`.
   Every mode has `items`, the year's count.
 - `GET /v1/items?year=&mode=&genre=…&style=…&listed=…&none=1&q=`: the items that fit one of
-  the facets chosen (all of them without any), narrowed by a keyword: `items` (`id`, `name`, `genre` to show, `detail` (hometown,
-  directors or role), `country`, `thumbnail`, `rating`: the person's own, or null),
+  the facets chosen (all of them without any), narrowed by a keyword: `items` (`id`, `name`, `genre` to show, `genres` it
+  counts under in the facets, `detail` (hometown, directors or role), `country`, `thumbnail`, `rating`: the person's own, or null),
   `chosen`, the filter in words (`Rock (Post-Punk) or Pop, with "austin"`), and `name`, what a
   list made from it is called. `genre`, `style` and `listed` can be there several times:
   `genre` is a facet's value, `style` a Discogs style within one of them

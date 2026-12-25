@@ -173,21 +173,29 @@ func (f *Filter) Check(mode string) error {
 	return nil
 }
 
+// under: the genres an item counts under: the mode's, else (music) the parts of SXSW's text.
+func under(g, listed *string) []string {
+	switch {
+	case g != nil:
+		return []string{*g}
+	case listed != nil:
+		return append([]string{}, genre.TextParts(*listed)...)
+	}
+	return []string{}
+}
+
 // fits: whether an item with this genre, style and SXSW text is one of the picks.
 func (f Filter) fits(g, style, listed *string) bool {
 	if len(f.Picks) == 0 {
 		return true
 	}
-	var parts []string
-	if g == nil && listed != nil {
-		parts = genre.TextParts(*listed)
-	}
+	in := under(g, listed)
 	return slices.ContainsFunc(f.Picks, func(p Pick) bool {
 		switch {
 		case p.None:
-			return g == nil && len(parts) == 0
+			return len(in) == 0
 		case p.Listed != "":
-			return slices.Contains(parts, p.Listed)
+			return g == nil && slices.Contains(in, p.Listed)
 		}
 		return g != nil && *g == p.Genre && (len(p.Styles) == 0 || style != nil && slices.Contains(p.Styles, *style))
 	})

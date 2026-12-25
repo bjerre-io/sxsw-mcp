@@ -42,6 +42,8 @@ type Item struct {
 	// Genre to show: for music the Discogs style, else the Discogs genre, else the
 	// SXSW text; a film's section; a speaker's track, else the session type.
 	Genre *string `json:"genre"`
+	// Genres it counts under in /v1/facets, where Genre may be a style of one.
+	Genres []string `json:"genres"`
 	// Detail: an artist's hometown, a film's directors, a speaker's role.
 	Detail    *string `json:"detail"`
 	Country   *string `json:"country"`
@@ -106,6 +108,7 @@ func read(ctx context.Context, tx pgx.Tx, sub, mode, where, order string, keep f
 		if triage != nil {
 			it.Rating = &Rating{Triage: *triage, Stars: stars, Note: note, NoteShared: shared, Updated: *updated}
 		}
+		it.Genres = under(g, listed)
 		if keep == nil || keep(g, style, listed) {
 			out = append(out, it)
 		}

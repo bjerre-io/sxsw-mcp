@@ -106,6 +106,14 @@ func TestItems(t *testing.T) {
 		}
 	}
 
+	// What each counts under, as in the facets: a style's genre, SXSW's words, or nothing.
+	for name, want := range map[string]string{"Ada Post": "[Rock]", "Dana Both": "[post-punk rock]", "Cleo Nothing": "[]", "Ezra Blank": "[]"} {
+		it := items("mode=music&q=" + url.QueryEscape(name))["items"].([]any)[0].(map[string]any)
+		if got := fmt.Sprint(it["genres"]); got != want {
+			t.Errorf("%s: genres %s, want %s", name, got, want)
+		}
+	}
+
 	// The short form; a hidden video is no thumbnail.
 	m := items("mode=music&genre=Rock&style=Post-Punk&q=Cork")
 	ada := m["items"].([]any)[0].(map[string]any)
