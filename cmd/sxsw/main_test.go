@@ -64,11 +64,17 @@ func setup(t *testing.T) (*httptest.Server, *pgxpool.Pool) {
 func setupSound(t *testing.T) (*httptest.Server, *pgxpool.Pool, *sound.Service) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	pool, err := store.Open(ctx, pgtest.Start(t))
+	dsn := pgtest.Start(t)
+	pool, err := store.Open(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
+	read, err := store.OpenRead(ctx, pgtest.Read(dsn), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(read.Close)
 	seed(t, pool)
 	keys := func(tok *jwt.Token) (any, error) { return &key.PublicKey, nil }
 	// MusicBrainz and Deezer stand-ins that know nobody: enrichment finds nothing.
@@ -83,7 +89,7 @@ func setupSound(t *testing.T) (*httptest.Server, *pgxpool.Pool, *sound.Service) 
 	mux, err := newMux(ctx, log, pool, config{
 		public: public, issuer: issuer, readGroups: []string{"sxsw"}, writeGroups: []string{"sxsw-write"},
 		apiPrefix: "/sxsw/api", apiAudience: "sxsw-web",
-		enrich: &enrich.Background{Pool: pool, Cfg: ecfg}, sound: snd, tv: testTV(t, ctx, log),
+		enrich: &enrich.Background{Pool: pool, Cfg: ecfg}, sound: snd, tv: testTV(t, ctx, log), read: read,
 	}, keys)
 	if err != nil {
 		t.Fatal(err)
@@ -440,6 +446,20 @@ func TestSources(t *testing.T) {
 		(SELECT count(*) FROM artist_tags s JOIN artists a ON a.id = s.artist_id WHERE a.name = 'Band C')`).Scan(&stats, &tags)
 	if stats != 0 || tags != 0 {
 		t.Fatalf("shared page stored figures: %d stats, %d tags", stats, tags)
+	}
+	// an id that no source could be asked by is refused; a page's address is as good as its id
+	mbid := "0383dadf-2a4e-4d10-a46a-e9e041da8eb3"
+	for _, bad := range [][2]string{{"musicbrainz", "Band C"}, {"deezer", "https://www.deezer.com/album/12"}, {"youtube", "@bandc"}} {
+		if out, isErr := call(t, w, "set_artist_id", map[string]any{"year": 2027, "name": "Band C", "source": bad[0], "match": "match", "external_id": bad[1]}); !isErr {
+			t.Errorf("%s id %q: %v", bad[0], bad[1], out)
+		}
+	}
+	ok("set_artist_id", map[string]any{"year": 2027, "name": "Band C", "source": "musicbrainz", "match": "match", "external_id": "https://musicbrainz.org/artist/" + mbid + "/releases"})
+	ok("set_artist_id", map[string]any{"year": 2027, "name": "Band C", "source": "deezer", "match": "match", "external_id": "https://www.deezer.com/en/artist/4242?x=1"})
+	var ids string
+	pool.QueryRow(ctx, `SELECT string_agg(i.external_id, ' ' ORDER BY i.source) FROM artist_ids i JOIN artists a ON a.id = i.artist_id WHERE a.name = 'Band C' AND i.source IN ('deezer', 'musicbrainz')`).Scan(&ids)
+	if ids != "4242 "+mbid {
+		t.Errorf("ids: %q", ids)
 	}
 	// a person's identity survives the routine
 	ok("set_artist_id", map[string]any{"year": 2027, "name": "Band C", "source": "lastfm", "match": "match", "external_id": "Band C (UK)"})

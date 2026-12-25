@@ -7,6 +7,7 @@ import (
 	"embed"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
@@ -31,6 +32,24 @@ func Open(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 		return nil, err
 	}
 	return pool, nil
+}
+
+// OpenRead connects the query tool's own login (sxsw_read), which may SELECT the tracker's
+// tables and nothing of a person's. SQL written by anybody runs on it: a role switched to
+// for a transaction can be switched back from inside a SELECT, a login can't. It connects
+// when first used. password: "" for the one in dsn, if any.
+func OpenRead(ctx context.Context, dsn, password string) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("read database URL: %w", err)
+	}
+	if password != "" {
+		cfg.ConnConfig.Password = password
+	}
+	cfg.MaxConns = 2
+	// Nothing a query sets or locks for its session is there for the next one.
+	cfg.AfterRelease = func(*pgx.Conn) bool { return false }
+	return pgxpool.NewWithConfig(ctx, cfg)
 }
 
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {

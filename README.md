@@ -334,8 +334,11 @@ MCP. Without a valid token it returns a plain 401 (no MCP discovery); outside th
 groups, 403.
 
 ## Database
-Role `sxsw` owns database `sxsw` and must be a member of `sxsw_read` (NOLOGIN), which
-the `query` tool switches to. Both are created by whoever runs PostgreSQL.
+Role `sxsw` owns database `sxsw`. Role `sxsw_read` is a login of its own for the `query`
+tool: the migrations let it read the tracker's tables, and nothing of a person's (lists,
+ratings, crews, TVs). It must not be a member of `sxsw`. Both are created by whoever runs
+PostgreSQL. The tool runs SQL that anybody in the group may write, so a role switched to
+inside the server's own connection would not do: a SELECT can switch back.
 
 ## Tests
 `go test ./...` with `initdb` and `postgres` (PostgreSQL 15+) in `PATH`: each test

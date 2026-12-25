@@ -112,6 +112,15 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	defer db.Close()
+	var read *pgxpool.Pool
+	if dsn := os.Getenv("READ_DATABASE_URL"); dsn != "" {
+		if read, err = store.OpenRead(ctx, dsn, os.Getenv("READ_DATABASE_PASSWORD")); err != nil {
+			return err
+		}
+		defer read.Close()
+	} else {
+		log.Warn("READ_DATABASE_URL is not set: the query tool is off")
+	}
 
 	every, err := time.ParseDuration(env("ENRICH_EVERY", "168h"))
 	if err != nil {
@@ -177,7 +186,7 @@ func run(log *slog.Logger) error {
 		public: public, issuer: issuer, jwksURL: env("JWKS_URL", strings.TrimSuffix(issuer, "/")+"/oidc/certs"),
 		readGroups: list(env("READ_GROUPS", "sxsw")), writeGroups: list(env("WRITE_GROUPS", "sxsw-write")),
 		apiPrefix: os.Getenv("API_PREFIX"), apiAudience: env("API_AUDIENCE", "sxsw-web"),
-		enrich: bg, sound: snd, tv: tv,
+		enrich: bg, sound: snd, tv: tv, read: read,
 	}, nil)
 	if err != nil {
 		return err
@@ -204,6 +213,7 @@ type config struct {
 	enrich                  *enrich.Background
 	sound                   *sound.Service
 	tv                      *lounge.Service
+	read                    *pgxpool.Pool // the query tool's login
 }
 
 // soundSocket starts the sound routes on a Unix socket (SOUND_SOCKET), with the uids
@@ -250,7 +260,7 @@ func newMux(ctx context.Context, log *slog.Logger, db *pgxpool.Pool, cfg config,
 		return nil, err
 	}
 
-	t := &tools.Tools{DB: db, Log: log, Enrich: cfg.enrich, Ctx: ctx, Sound: cfg.sound}
+	t := &tools.Tools{DB: db, Read: cfg.read, Log: log, Enrich: cfg.enrich, Ctx: ctx, Sound: cfg.sound}
 	server := mcp.NewServer(&mcp.Implementation{Name: "sxsw", Title: "SXSW tracker", Version: version}, &mcp.ServerOptions{
 		Instructions: "The SXSW tracker: artists, speakers, parties, films, venues for each festival year. " +
 			"Start with search or list_parties; use schema then query for anything else.",

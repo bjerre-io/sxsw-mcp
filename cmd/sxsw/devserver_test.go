@@ -43,11 +43,17 @@ func TestDevServer(t *testing.T) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	pool, err := store.Open(ctx, pgtest.Start(t))
+	dsn := pgtest.Start(t)
+	pool, err := store.Open(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer pool.Close()
+	read, err := store.OpenRead(ctx, pgtest.Read(dsn), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
 	if _, err := pool.Exec(ctx, devData); err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +73,7 @@ func TestDevServer(t *testing.T) {
 		readGroups: []string{"sxsw"}, writeGroups: []string{"sxsw-write"},
 		apiPrefix: "/sxsw/api", apiAudience: "sxsw-web",
 		enrich: &enrich.Background{Pool: pool, Cfg: enrich.Defaults("dev", "", log)}, sound: &sound.Service{DB: pool, Log: log, Ctx: ctx},
-		tv: tvs,
+		tv: tvs, read: read,
 	}, nil)
 	if err != nil {
 		t.Fatal(err)

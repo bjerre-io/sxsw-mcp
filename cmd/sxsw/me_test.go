@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -285,7 +286,34 @@ func TestMyRatings(t *testing.T) {
 	if out, isErr = call(t, s, "my_lists", j{"list_id": id(`SELECT id FROM lists WHERE sub = 'u2'`)}); !isErr {
 		t.Fatalf("my_lists shows another person's list: %v", out)
 	}
-	for _, table := range []string{"ratings", "lists", "list_items", "list_positions"} {
+	// Nor by leaving the role, or by asking for a table's rows as a text.
+	for _, sql := range []string{
+		`SELECT set_config('role', 'none', true) AS a, query_to_xml('SELECT * FROM ratings', true, true, '')::text AS b`,
+		`SELECT set_config('role', 'sxsw', true) AS a, query_to_xml('SELECT * FROM ratings', true, true, '')::text AS b`,
+		`SELECT set_config('session_authorization', 'sxsw', true) AS a, query_to_xml('SELECT * FROM tvs', true, true, '')::text AS b`,
+		`SELECT table_to_xml('ratings', true, true, '')::text AS b`,
+	} {
+		if out, isErr := call(t, s, "query", j{"sql": sql}); !isErr || !strings.Contains(out["error"].(string), "permission denied") {
+			t.Errorf("%s: %v", sql, out)
+		}
+	}
+	// What a query sets is gone for the next.
+	call(t, s, "query", j{"sql": "SELECT set_config('search_path', 'nowhere', false), pg_advisory_lock(1)::text"})
+	if out, isErr := call(t, s, "query", j{"sql": "SELECT count(*) AS n FROM artists"}); isErr {
+		t.Errorf("a query's settings stay: %v", out)
+	}
+	var held int
+	for range 100 { // its connection is closed in the background
+		pool.QueryRow(context.Background(), "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'").Scan(&held)
+		if held == 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if held != 0 {
+		t.Error("a query's lock stays")
+	}
+	for _, table := range []string{"ratings", "lists", "list_items", "list_positions", "crews", "crew_members", "crew_invites", "crew_decisions", "crew_sessions", "tvs"} {
 		if out, isErr := call(t, s, "query", j{"sql": "SELECT * FROM " + table}); !isErr || !strings.Contains(out["error"].(string), "permission denied") {
 			t.Errorf("query reads %s: %v", table, out)
 		}

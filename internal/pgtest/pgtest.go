@@ -1,6 +1,6 @@
 // Package pgtest starts a throwaway PostgreSQL cluster for tests (initdb + postgres
 // from PATH, Unix socket only), with the roles the fleet creates: sxsw owns database
-// sxsw and is a member of sxsw_read. Tests skip when PostgreSQL isn't installed.
+// sxsw, and sxsw_read is the query tool's login. Tests skip when PostgreSQL isn't installed.
 package pgtest
 
 import (
@@ -9,11 +9,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
+
+// Read turns Start's connection string into the one for role sxsw_read.
+func Read(dsn string) string { return strings.Replace(dsn, "user=sxsw ", "user=sxsw_read ", 1) }
 
 // Start returns a connection string for role sxsw on database sxsw.
 func Start(t *testing.T) string {
@@ -52,7 +56,7 @@ func Start(t *testing.T) string {
 	defer c.Close(ctx)
 	for _, q := range []string{
 		"CREATE ROLE sxsw LOGIN",
-		"CREATE ROLE sxsw_read NOLOGIN",
+		"CREATE ROLE sxsw_read LOGIN",
 		"GRANT sxsw_read TO sxsw",
 		"CREATE DATABASE sxsw OWNER sxsw",
 	} {

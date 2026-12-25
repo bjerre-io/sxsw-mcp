@@ -39,8 +39,10 @@ var artistTables = []string{"artist_ids", "artist_stats", "artist_tags", "artist
 	"outlets", "place_regions", "place_aliases", "artist_docs", "artist_research", "artist_summary"}
 
 type Tools struct {
-	DB  *pgxpool.Pool
-	Log *slog.Logger
+	DB *pgxpool.Pool
+	// Read is the query tool's own login, sxsw_read (nil: off).
+	Read *pgxpool.Pool
+	Log  *slog.Logger
 	// Enrich runs MusicBrainz/Deezer enrichment in the background (nil: off), and Ctx
 	// is the server's lifetime for those runs.
 	Enrich *enrich.Background
@@ -51,7 +53,11 @@ type Tools struct {
 
 // readTx runs f in a READ ONLY transaction with the statement timeout.
 func (t *Tools) readTx(ctx context.Context, f func(pgx.Tx) error) error {
-	tx, err := t.DB.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	return readOnly(ctx, t.DB, f)
+}
+
+func readOnly(ctx context.Context, db *pgxpool.Pool, f func(pgx.Tx) error) error {
+	tx, err := db.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return err
 	}
@@ -320,14 +326,15 @@ func (t *Tools) Query(ctx context.Context, _ *mcp.CallToolRequest, a QueryArgs) 
 	if q == "" {
 		return toolError(errors.New("sql is required"))
 	}
-	// Read only twice over: the transaction, and the SELECT-only role. One statement:
-	// the extended protocol rejects several, and the wrapper needs a query anyway.
+	if t.Read == nil {
+		return toolError(errors.New("query is not configured on this server"))
+	}
+	// Read only twice over: the transaction, and a login that may only SELECT, and not
+	// what is a person's (store.OpenRead). One statement: the extended protocol rejects
+	// several, and the wrapper needs a query anyway.
 	var rows []json.RawMessage
 	var more bool
-	err := t.readTx(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SET LOCAL ROLE sxsw_read"); err != nil {
-			return err
-		}
+	err := readOnly(ctx, t.Read, func(tx pgx.Tx) error {
 		var err error
 		rows, more, err = jsonRows(ctx, tx, queryRowCap,
 			fmt.Sprintf("SELECT to_jsonb(q) - 'search' FROM (%s\n) q LIMIT %d", q, queryRowCap+1))
