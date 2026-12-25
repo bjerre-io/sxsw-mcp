@@ -18,7 +18,8 @@ import (
 )
 
 func TestNorm(t *testing.T) {
-	for a, b := range map[string]string{"M¥SS KETA": "myss keta", "Máquina": "MAQUINA", "Joe & Bob": "joe and bob", "Black Nylon.": "black nylon"} {
+	for a, b := range map[string]string{"M¥SS KETA": "myss keta", "Máquina": "MAQUINA", "Joe & Bob": "joe and bob", "Black Nylon.": "black nylon",
+		"Łona i Webber": "lona i webber", "Şebnem Ferah": "sebnem ferah", "Dvořák": "dvorak", "Bjo\u0308rk": "Björk", "MØ": "mo"} {
 		if norm(a) != norm(b) {
 			t.Errorf("norm(%q) = %q, norm(%q) = %q", a, norm(a), b, norm(b))
 		}

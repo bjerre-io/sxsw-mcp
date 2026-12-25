@@ -160,3 +160,24 @@ func TestWatchedIsUsed(t *testing.T) {
 		t.Error("asking what is on doesn't count as use")
 	}
 }
+
+// One phone gives up waiting: the others stay connected to the TV.
+func TestCallerLeaves(t *testing.T) {
+	s, tv, _, _ := start(t)
+	if _, err := s.Play(context.Background(), loungetest.Screen, "aaaaaaaaaaa"); err != nil {
+		t.Fatal(err)
+	}
+	tv.Off(true) // no report comes
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	if _, err := s.Play(ctx, loungetest.Screen, "bbbbbbbbbbb"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("left: %v", err)
+	}
+	if s.Now(loungetest.Screen) == nil {
+		t.Fatal("the others lost the TV")
+	}
+	tv.Off(false)
+	if _, err := s.Play(context.Background(), loungetest.Screen, "ccccccccccc"); err != nil || tv.Connects != 1 {
+		t.Fatalf("after: %v, connected %d times", err, tv.Connects)
+	}
+}

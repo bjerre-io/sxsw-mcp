@@ -30,6 +30,7 @@ var (
 	ErrDown   = errors.New("YouTube's TV service does not answer as expected")
 
 	errLost = errors.New("the connection to the TV is over")
+	errLeft = errors.New("who asked has gone")
 )
 
 // State is what the TV last reported.
@@ -188,6 +189,9 @@ func (s *Service) do(ctx context.Context, screen, video, command string, args ur
 		if err == nil {
 			return st, nil
 		}
+		if errors.Is(err, errLeft) {
+			return State{}, ctx.Err() // the TV has the command, and others may be listening to it
+		}
 		x.end()
 		if errors.Is(err, errLost) || errors.Is(err, ErrSilent) {
 			if !fresh && try == 0 {
@@ -343,7 +347,7 @@ func (x *session) do(ctx context.Context, video, command string, args url.Values
 		case <-timeout.C:
 			return State{}, ErrSilent
 		case <-ctx.Done():
-			return State{}, ctx.Err()
+			return State{}, errLeft
 		}
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -79,10 +80,7 @@ func words(s string) []string {
 			b.Reset()
 		}
 	}
-	for _, c := range strings.ToLower(s) {
-		if f, ok := fold[c]; ok {
-			c = f
-		}
+	for _, c := range plain(s) {
 		switch {
 		case c == '&':
 			flush()
@@ -407,7 +405,8 @@ func (y *yt) search(ctx context.Context, kind, q string, n int) ([]ytChannel, []
 	var vids []string
 	for _, it := range res.Items {
 		if it.ID.ChannelID != "" && kind == "channel" {
-			chans = append(chans, ytChannel{it.ID.ChannelID, it.Snippet.Title})
+			// Titles come HTML-escaped from a search ("Amelia&#39;s"), and from nowhere else.
+			chans = append(chans, ytChannel{it.ID.ChannelID, html.UnescapeString(it.Snippet.Title)})
 		}
 		if it.ID.VideoID != "" {
 			vids = append(vids, it.ID.VideoID)

@@ -35,6 +35,7 @@ import (
 	"github.com/bjerre-io/sxsw-mcp/internal/research"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	uninorm "golang.org/x/text/unicode/norm"
 )
 
 type Config struct {
@@ -158,10 +159,7 @@ func (r *runner) get(ctx context.Context, rawURL string, mb bool, out any) error
 // spacing don't count; & is "and", ¥ is y (M¥SS KETA).
 func norm(s string) string {
 	var b strings.Builder
-	for _, c := range strings.ToLower(strings.ReplaceAll(s, "&", "and")) {
-		if f, ok := fold[c]; ok {
-			c = f
-		}
+	for _, c := range plain(strings.ReplaceAll(s, "&", "and")) {
 		if unicode.IsLetter(c) || unicode.IsDigit(c) {
 			b.WriteRune(c)
 		}
@@ -169,18 +167,18 @@ func norm(s string) string {
 	return b.String()
 }
 
-var fold = func() map[rune]rune {
-	m := map[rune]rune{'¥': 'y'}
-	for base, accented := range map[rune]string{
-		'a': "áàâäãåā", 'e': "éèêëē", 'i': "íìîïī", 'o': "óòôöõøō", 'u': "úùûüū",
-		'n': "ñ", 'c': "ç", 'y': "ýÿ", 's': "š", 'z': "ž",
-	} {
-		for _, c := range accented {
-			m[c] = base
+// letters that Unicode doesn't take apart into a plain one and an accent.
+var letters = strings.NewReplacer("ø", "o", "ł", "l", "đ", "d", "ı", "i", "¥", "y")
+
+// plain: lower case, without accents.
+func plain(s string) string {
+	return letters.Replace(strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Mn, r) {
+			return -1
 		}
-	}
-	return m
-}()
+		return unicode.ToLower(r)
+	}, uninorm.NFD.String(s)))
+}
 
 // Countries as the tracker writes them, to ISO 3166-1. MusicBrainz files UK acts under
 // GB or under England/Scotland/Wales/Northern Ireland (XE, XS, XW, XI).

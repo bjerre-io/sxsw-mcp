@@ -3,6 +3,7 @@ package enrich
 import (
 	"context"
 	"encoding/json"
+	"html"
 	"io"
 	"log/slog"
 	"net/http"
@@ -20,6 +21,9 @@ import (
 func TestWordsAndTitles(t *testing.T) {
 	if !hasPhrase(words("Little Grandad - Full Performance (Live on KEXP)"), words("little grandad")) {
 		t.Error("phrase not found")
+	}
+	if !hasPhrase(words("Bjo\u0308rk - Song (Official Video)"), words("Björk")) { // the accent as a character of its own
+		t.Error("a combining mark splits the word")
 	}
 	if hasPhrase(words("Bedroom Tapes"), words("bed")) {
 		t.Error("bed matched inside bedroom")
@@ -134,9 +138,9 @@ func (f *fakeYT) handler(t *testing.T) http.Handler {
 			var items []any
 			for _, id := range f.search[q.Get("type")+":"+q.Get("q")] {
 				if q.Get("type") == "channel" {
-					items = append(items, map[string]any{"id": map[string]any{"channelId": id}, "snippet": map[string]any{"title": f.channels[id]}})
+					items = append(items, map[string]any{"id": map[string]any{"channelId": id}, "snippet": map[string]any{"title": html.EscapeString(f.channels[id])}})
 				} else {
-					items = append(items, map[string]any{"id": map[string]any{"videoId": id}, "snippet": map[string]any{"title": f.videos[id].title}})
+					items = append(items, map[string]any{"id": map[string]any{"videoId": id}, "snippet": map[string]any{"title": html.EscapeString(f.videos[id].title)}})
 				}
 			}
 			js(w, map[string]any{"items": items})
@@ -327,6 +331,19 @@ func TestYouTube(t *testing.T) {
 
 // A year can have more than one playlist: an act's picks come from all of them, what a
 // person dropped takes no place, and while one of them doesn't answer nothing changes.
+// A search answers with escaped titles, as YouTube's does.
+func TestYouTubeSearchTitles(t *testing.T) {
+	pool, f, cfg := ytSetup(t)
+	const name = "Amelia's Best Friend & Co"
+	f.channels[ch("ABF")] = name
+	f.search["channel:"+name] = []string{ch("ABF")}
+	y := &yt{runner: &runner{cfg: cfg}, pool: pool, sum: &YTSummary{}}
+	found, _, err := y.search(context.Background(), "channel", name, 5)
+	if err != nil || len(found) != 1 || !channelIs(found[0].Title, name) {
+		t.Fatalf("%v %v", found, err)
+	}
+}
+
 func TestYouTubePlaylists(t *testing.T) {
 	ctx := context.Background()
 	pool, f, cfg := ytSetup(t)
