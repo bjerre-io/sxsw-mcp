@@ -69,7 +69,7 @@ func fakes(t *testing.T) (*httptest.Server, *httptest.Server) {
 			js(w, map[string]any{"relations": []any{
 				map[string]any{"type": "free streaming", "url": map[string]any{"resource": "https://www.deezer.com/artist/777"}},
 				map[string]any{"type": "free streaming", "ended": true, "url": map[string]any{"resource": "https://open.spotify.com/artist/old"}},
-				map[string]any{"type": "free streaming", "url": map[string]any{"resource": "https://open.spotify.com/artist/new"}},
+				map[string]any{"type": "free streaming", "url": map[string]any{"resource": "https://open.spotify.com/artist/new4567890123456789012"}},
 				map[string]any{"type": "free streaming", "url": map[string]any{"resource": "https://open.spotify.com/artist/second"}},
 				map[string]any{"type": "bandcamp", "url": map[string]any{"resource": "http://blacknylon.bandcamp.com/"}},
 				map[string]any{"type": "official homepage", "url": map[string]any{"resource": "javascript:alert(1)"}},
@@ -173,6 +173,17 @@ func TestRun(t *testing.T) {
 	pool.Exec(ctx, `INSERT INTO artist_ids (artist_id, source, external_id, match, how)
 		SELECT id, s, 'x-' || s, 'match', 'person' FROM artists, unnest(array['musicbrainz', 'deezer']) s WHERE name = 'Settled'`)
 
+	// Who the acts were in Spotify: Black Nylon. another artist, by a song; gash by a link; Settled by a person.
+	for _, sql := range []string{
+		`INSERT INTO artist_ids (artist_id, source, external_id, match, how) SELECT id, 'spotify', h, 'match', h FROM artists a
+			JOIN (VALUES ('Black Nylon.', 'tracks'), ('gash', 'mb-link'), ('Settled', 'person')) v (n, h) ON n = name`,
+		`INSERT INTO artist_playlists (artist_id, url, spotify_artist) SELECT artist_id, 'https://open.spotify.com/playlist/' || repeat('p', 22), external_id FROM artist_ids WHERE source = 'spotify'`,
+	} {
+		if _, err := pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	// gash was taken for another act: what came from it goes, what others said stays
 	for _, sql := range []string{
 		`INSERT INTO artist_ids (artist_id, source, external_id, match, how) SELECT id, s, 'old', 'match', 'tracks' FROM g, unnest(array['musicbrainz', 'deezer']) s`,
@@ -263,12 +274,20 @@ func TestRun(t *testing.T) {
 	}
 	var links string
 	pool.QueryRow(ctx, `SELECT string_agg(a.name || ' ' || l.site || ' ' || l.url, ', ' ORDER BY l.site) FROM artist_links l JOIN artists a ON a.id = l.artist_id`).Scan(&links)
+	// A link says who an act is in Spotify; one that is gone takes that back; a person's answer stays.
+	var spotify string
+	pool.QueryRow(ctx, `SELECT string_agg(concat_ws(' ', a.name, i.external_id, i.how, p.spotify_artist), ', ' ORDER BY a.name) FROM artists a
+		LEFT JOIN artist_ids i ON i.artist_id = a.id AND i.source = 'spotify' LEFT JOIN artist_playlists p ON p.artist_id = a.id
+		WHERE i.artist_id IS NOT NULL OR p.artist_id IS NOT NULL`).Scan(&spotify)
+	if spotify != "Black Nylon. new4567890123456789012 mb-link, Settled person person person" {
+		t.Errorf("in Spotify: %s", spotify)
+	}
 	var toRead string
 	pool.QueryRow(ctx, `SELECT coalesce(string_agg(url || ' ' || kind || ' ' || match || ' ' || found_via, ', ' ORDER BY url), '') FROM artist_docs`).Scan(&toRead)
 	if toRead != "https://blacknylon.bandcamp.com/ bio pending mb-link, https://www.discogs.com/artist/1 reference pending mb-link" {
 		t.Errorf("pages to read: %q", toRead)
 	}
-	if links != "Black Nylon. bandcamp https://blacknylon.bandcamp.com/, Black Nylon. spotify https://open.spotify.com/artist/new" {
+	if links != "Black Nylon. bandcamp https://blacknylon.bandcamp.com/, Black Nylon. spotify https://open.spotify.com/artist/new4567890123456789012" {
 		t.Errorf("links: %s", links)
 	}
 	var logged int

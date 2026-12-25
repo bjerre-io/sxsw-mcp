@@ -136,6 +136,8 @@ func (t *Tools) ArtistSources(ctx context.Context, req *mcp.CallToolRequest, a A
 			{"similar", `SELECT source, other_name, round(weight::numeric, 2) AS weight FROM artist_similar WHERE artist_id = $1 ORDER BY source, weight DESC LIMIT 30`},
 			{"videos", `SELECT kind, rank, 'https://www.youtube.com/watch?v=' || video_id AS url, title, channel_title, views, duration_s, track, how, hidden
 				FROM artist_videos WHERE artist_id = $1 ORDER BY hidden, ` + items.VideoOrder},
+			{"spotify_playlist", `SELECT p.url, p.spotify_artist, p.checked::text, i.external_id IS NOT NULL AS linked FROM artist_playlists p
+				LEFT JOIN artist_ids i ON i.artist_id = p.artist_id AND i.source = 'spotify' AND i.match = 'match' AND i.external_id = p.spotify_artist WHERE p.artist_id = $1`},
 			{"showcase_links", `SELECT other, source, round(weight::numeric, 2) AS weight FROM showcase_links WHERE year = $1 AND artist = $2
 				UNION SELECT artist, source, round(weight::numeric, 2) FROM showcase_links WHERE year = $1 AND other = $2 ORDER BY 3 DESC`},
 		}
@@ -285,7 +287,7 @@ func (t *Tools) registerInsights(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "lastfm_todo", Annotations: ro,
 		Description: "The Last.fm routine's work list: a year's artists never looked up on Last.fm or looked up longer ago than older_than_days, with what to check the page against, and how to record each one."}, t.LastfmTodo)
 	mcp.AddTool(s, &mcp.Tool{Name: "artist_sources", Annotations: ro,
-		Description: "One artist's outside sources: identities in MusicBrainz, Last.fm, Deezer and YouTube with how sure each is, listening snapshots, tags, similar artists, YouTube links, links to other showcase acts, the chosen Discogs genre and style (genre: genre, style, source vote or person, confidence, disputed, the sources that voted, top candidates), and a sound summary (sound: status, model_set, analysed, clips, the sound line, the styles the audio suggests; artist_sound has the rest), and what the press says (research: the cited summary and the pages; artist_research has the claims)."}, t.ArtistSources)
+		Description: "One artist's outside sources: identities in MusicBrainz, Last.fm, Deezer, YouTube and Spotify with how sure each is, listening snapshots, tags, similar artists, YouTube links, the \"This Is\" playlist in Spotify (linked: surely theirs, and shown in the app), links to other showcase acts, the chosen Discogs genre and style (genre: genre, style, source vote or person, confidence, disputed, the sources that voted, top candidates), and a sound summary (sound: status, model_set, analysed, clips, the sound line, the styles the audio suggests; artist_sound has the rest), and what the press says (research: the cited summary and the pages; artist_research has the claims)."}, t.ArtistSources)
 	mcp.AddTool(s, &mcp.Tool{Name: "identity_review", Annotations: ro,
 		Description: "Identities a person should settle: a year's uncertain and shared_name matches per source, with notes, and web pages that mix several acts of the name. Settle identities with set_artist_id."}, t.IdentityReview)
 	mcp.AddTool(s, &mcp.Tool{Name: "enrichment_status", Annotations: ro,

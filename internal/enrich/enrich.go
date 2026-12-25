@@ -716,6 +716,9 @@ func Forget(ctx context.Context, tx pgx.Tx, artistID int64, source string) error
 		if _, err := tx.Exec(ctx, `DELETE FROM artist_links WHERE artist_id = $1`, artistID); err != nil {
 			return err
 		}
+		if err := spotifyLink(ctx, tx, artistID, "", ""); err != nil {
+			return err
+		}
 		return research.Links(ctx, tx, artistID, nil)
 	case "deezer":
 		_, err := tx.Exec(ctx, `WITH clips AS (DELETE FROM artist_sound_tracks WHERE artist_id = $1 AND source = 'deezer' RETURNING 1)
@@ -725,21 +728,27 @@ func Forget(ctx context.Context, tx pgx.Tx, artistID int64, source string) error
 	return nil
 }
 
-func writeID(ctx context.Context, pool *pgxpool.Pool, artistID int64, source string, id identity, today string) error {
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		was, err := Matched(ctx, tx, artistID, source)
-		if err != nil {
-			return err
-		}
-		tag, err := tx.Exec(ctx, `
+// putID stores an identity, unless a person settled it.
+func putID(ctx context.Context, tx pgx.Tx, artistID int64, source string, id identity, today string) (stored bool, err error) {
+	tag, err := tx.Exec(ctx, `
 		INSERT INTO artist_ids (artist_id, source, external_id, external_name, match, how, note, checked)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (artist_id, source) DO UPDATE SET external_id = EXCLUDED.external_id,
 		  external_name = EXCLUDED.external_name, match = EXCLUDED.match, how = EXCLUDED.how,
 		  note = EXCLUDED.note, checked = EXCLUDED.checked
 		WHERE artist_ids.how IS DISTINCT FROM 'person'`,
-			artistID, source, nullable(id.externalID), nullable(id.externalName), id.match, nullable(id.how), nullable(id.note), today)
-		if err != nil || tag.RowsAffected() == 0 { // settled by a person meanwhile
+		artistID, source, nullable(id.externalID), nullable(id.externalName), id.match, nullable(id.how), nullable(id.note), today)
+	return tag.RowsAffected() > 0, err
+}
+
+func writeID(ctx context.Context, pool *pgxpool.Pool, artistID int64, source string, id identity, today string) error {
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		was, err := Matched(ctx, tx, artistID, source)
+		if err != nil {
+			return err
+		}
+		stored, err := putID(ctx, tx, artistID, source, id, today)
+		if err != nil || !stored { // settled by a person meanwhile
 			return err
 		}
 		if id.match != "match" || was != "" && was != id.externalID {

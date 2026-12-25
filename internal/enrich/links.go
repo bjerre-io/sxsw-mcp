@@ -61,23 +61,28 @@ func linkSite(x mbRel) (site, address string) {
 	return site, u.String()
 }
 
-// writeLinks replaces an artist's links; the first of a site counts.
+// writeLinks replaces an artist's links; the first of a site counts. Spotify's also says
+// who the act is there.
 func writeLinks(ctx context.Context, pool *pgxpool.Pool, artistID int64, rels []mbRel, today string) error {
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `DELETE FROM artist_links WHERE artist_id = $1`, artistID); err != nil {
 			return err
 		}
+		spotify := ""
 		for _, x := range rels {
 			site, address := linkSite(x)
 			if site == "" {
 				continue
+			}
+			if site == "spotify" && spotify == "" {
+				spotify = SpotifyArtistID(address)
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO artist_links (artist_id, site, url, taken) VALUES ($1, $2, $3, $4)
 				ON CONFLICT DO NOTHING`, artistID, site, address, today); err != nil {
 				return err
 			}
 		}
-		return nil
+		return spotifyLink(ctx, tx, artistID, spotify, today)
 	})
 }
 

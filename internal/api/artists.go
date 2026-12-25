@@ -61,13 +61,19 @@ const artistCardSQL = `
 	FROM artists a WHERE a.id = $1`
 
 // linksSQL: where else artist $1 can be heard, places to listen first: its own pages, and
-// the Deezer artist and YouTube channel that are surely theirs.
+// the artist or channel in Spotify, YouTube and Deezer that is surely theirs, with the
+// playlist Spotify makes of it. A person's answer goes before a link of MusicBrainz.
 const linksSQL = `
 	SELECT coalesce(jsonb_agg(jsonb_build_object('site', site, 'url', url)
-	  ORDER BY array_position(array['bandcamp','spotify','apple','soundcloud','youtube','deezer','tidal','site','instagram'], site)), '[]')
+	  ORDER BY array_position(array['spotify_playlist','bandcamp','spotify','apple','soundcloud','youtube','deezer','tidal','site','instagram'], site)), '[]')
 	FROM (SELECT site, url FROM artist_links WHERE artist_id = $1
-	  UNION ALL SELECT source, CASE source WHEN 'youtube' THEN 'https://www.youtube.com/channel/' ELSE 'https://www.deezer.com/artist/' END || external_id
-	  FROM artist_ids WHERE artist_id = $1 AND match = 'match' AND source IN ('youtube', 'deezer') AND external_id ~ '^[A-Za-z0-9_-]+$') l`
+	    AND NOT (site = 'spotify' AND EXISTS (SELECT 1 FROM artist_ids WHERE artist_id = $1 AND source = 'spotify' AND (match = 'match' OR how = 'person')))
+	  UNION ALL SELECT source, CASE source WHEN 'youtube' THEN 'https://www.youtube.com/channel/' WHEN 'spotify' THEN 'https://open.spotify.com/artist/'
+	    ELSE 'https://www.deezer.com/artist/' END || external_id
+	  FROM artist_ids WHERE artist_id = $1 AND match = 'match' AND source IN ('youtube', 'deezer', 'spotify') AND external_id ~ '^[A-Za-z0-9_-]+$'
+	  UNION ALL SELECT 'spotify_playlist', p.url FROM artist_playlists p
+	  JOIN artist_ids i ON i.artist_id = p.artist_id AND i.source = 'spotify' AND i.match = 'match' AND i.external_id = p.spotify_artist
+	  WHERE p.artist_id = $1) l`
 
 // DELETE /v1/artists/{id}/videos/{video}: drop a wrong clip for good (sxsw-write).
 func (a *API) hideVideo(w http.ResponseWriter, r *http.Request) {

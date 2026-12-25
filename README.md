@@ -23,6 +23,12 @@ Artist insights (design: docver set `sxsw-artist-insights`):
   API, so a Claude routine looks artists up with the Last.fm connector and writes them
   with `record_lastfm` (write): identity and how sure, a dated listening snapshot, tags,
   similar artists, top tracks. Figures, tags, edges and tracks are stored only for a `match`.
+- `spotify_todo` (read) and `record_spotify` (write): the same for the "This Is" playlist
+  Spotify makes of an artist, looked up with Spotify's connector, again after 30 days. The
+  routine reports the playlists of an act's name with who their songs are by; the server
+  decides whose they are (`internal/enrich/spotify.go`): by the act's Spotify artist if that is known
+  (from MusicBrainz's link or a person), else by the name and a song the tracker has. Only a
+  sure one is linked. Kept are the addresses (`artist_playlists`, `artist_ids`), not the songs.
 - `start_enrichment` (write) and `enrichment_status` (read): MusicBrainz and Deezer
   (identity, MusicBrainz tags, Deezer fan snapshots and top tracks; acts a source was too
   busy for are tried once more at the end), run in the
@@ -170,7 +176,8 @@ For the web app (sxsw-web). It's off unless `API_PREFIX` is set (the fleet uses
   Discogs genre block as in `artist_sources`, or null), `sound` (as `artist_sound`'s
   `sound`, with `line`; no tracks), `sound_neighbours` (as `artist_sound`'s
   `neighbours`), `videos` (as `/videos`), `links` (`site`, `url`: the act's own pages from
-  MusicBrainz, places to listen first, and its matched YouTube channel and Deezer artist)
+  MusicBrainz, places to listen first, its matched YouTube channel, Deezer and Spotify artist,
+  and `spotify_playlist`, the "This Is" playlist that is surely the act's)
   and `thumbnail` (the first video's
   `i.ytimg.com/vi/{id}/mqdefault.jpg`, or null).
 - `GET /v1/facets?year=&mode=music`: `year`, `mode`, `artists` (the year's count),

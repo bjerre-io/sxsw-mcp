@@ -53,6 +53,9 @@ INSERT INTO artist_videos (artist_id, video_id, kind, rank, title, how) SELECT i
  FROM artists, (VALUES ('song', 5), ('live', 3)) v (k, n), generate_series(1, n) r WHERE name = 'Kite Republic';
 INSERT INTO artist_links (artist_id, site, url) SELECT id, s, u FROM artists,
  (VALUES ('bandcamp', 'https://kite.example/'), ('spotify', 'https://open.spotify.com/artist/kite')) v (s, u) WHERE name = 'Kite Republic';
+INSERT INTO artist_ids (artist_id, source, external_id, match, how) SELECT id, 'spotify', repeat('K', 22), CASE name WHEN 'Kite Republic' THEN 'match' ELSE 'uncertain' END, 'name'
+ FROM artists WHERE name IN ('Kite Republic', 'Cobalt Choir');
+INSERT INTO artist_playlists (artist_id, url, spotify_artist) SELECT artist_id, 'https://open.spotify.com/playlist/' || repeat('T', 22), external_id FROM artist_ids WHERE source = 'spotify';
 INSERT INTO artist_similar (artist_id, source, other_name, weight) SELECT id, 'lastfm', x, 0.7 FROM artists, (VALUES ('Cobalt Choir'), ('Glass Orchard')) v (x) WHERE name = 'Kite Republic';
 INSERT INTO parties (year, name, source, source_key, kind, official, host, event_date, start_time, venue) VALUES
  (2027, 'Tape Hiss Night', 'dev', 'tape', 'official showcase', true, 'Tape Hiss Records', '2027-03-16', '20:00', 'The Example Bar'),

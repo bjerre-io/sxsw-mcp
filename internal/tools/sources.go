@@ -43,9 +43,9 @@ type RecordLastfmArgs struct {
 type SetArtistIDArgs struct {
 	Year         int     `json:"year"`
 	Name         string  `json:"name" jsonschema:"the artist's name in the tracker"`
-	Source       string  `json:"source" jsonschema:"musicbrainz, lastfm, deezer, discogs, youtube (their channel) or youtube_topic (the auto-generated '- Topic' channel)"`
+	Source       string  `json:"source" jsonschema:"musicbrainz, lastfm, deezer, discogs, youtube (their channel), youtube_topic (the auto-generated '- Topic' channel) or spotify"`
 	Match        string  `json:"match" jsonschema:"match, shared_name, uncertain or not_found"`
-	ExternalID   *string `json:"external_id,omitempty" jsonschema:"MBID, Deezer artist id, YouTube channel id (UC…); for lastfm the page name"`
+	ExternalID   *string `json:"external_id,omitempty" jsonschema:"MBID, Deezer artist id, YouTube channel id (UC…), Spotify artist id, or that page's address; for lastfm the page name"`
 	ExternalName *string `json:"external_name,omitempty"`
 	Note         *string `json:"note,omitempty"`
 }
@@ -57,6 +57,7 @@ var idForms = map[string]*regexp.Regexp{
 	"deezer":        regexp.MustCompile(`^(?:https?://(?:www\.)?deezer\.com/(?:[a-z]{2}/)?artist/)?(\d+)(?:[/?#].*)?$`),
 	"youtube":       regexp.MustCompile(`^(?:https?://(?:\w+\.)?youtube\.com/channel/)?(UC[A-Za-z0-9_-]{22})(?:[/?#].*)?$`),
 	"youtube_topic": regexp.MustCompile(`^(?:https?://(?:\w+\.)?youtube\.com/channel/)?(UC[A-Za-z0-9_-]{22})(?:[/?#].*)?$`),
+	"spotify":       enrich.SpotifyArtistForm(),
 }
 
 var matchValues = map[string]bool{"match": true, "shared_name": true, "uncertain": true, "not_found": true}
@@ -229,9 +230,11 @@ func (t *Tools) SetArtistID(ctx context.Context, req *mcp.CallToolRequest, a Set
 	if form := idForms[a.Source]; form != nil && a.ExternalID != nil && *a.ExternalID != "" {
 		m := form.FindStringSubmatch(strings.TrimSpace(*a.ExternalID))
 		if m == nil {
-			return toolError(fmt.Errorf("external_id %q is not an id of %s: want an MBID, a Deezer artist number or a YouTube channel id (UC…), or that page's address", *a.ExternalID, a.Source))
+			return toolError(fmt.Errorf("external_id %q is not an id of %s: want an MBID, a Deezer artist number, a YouTube channel id (UC…) or a Spotify artist id, or that page's address", *a.ExternalID, a.Source))
 		}
 		a.ExternalID = &m[1]
+	} else if a.Source == "spotify" && a.Match == "match" {
+		return toolError(errors.New("external_id is required: the artist's address in Spotify"))
 	}
 	err := t.writeTx(ctx, func(tx pgx.Tx) error {
 		id, err := artistID(ctx, tx, a.Year, a.Name)
@@ -250,6 +253,9 @@ func (t *Tools) SetArtistID(ctx context.Context, req *mcp.CallToolRequest, a Set
 			  note = EXCLUDED.note, checked = EXCLUDED.checked`,
 			id, a.Source, a.ExternalID, a.ExternalName, a.Match, a.Note); err != nil {
 			return err
+		}
+		if a.Source == "spotify" { // all that is kept from there is the playlist
+			return enrich.SpotifyChanged(ctx, tx, id)
 		}
 		now := ""
 		if a.Match == "match" && a.ExternalID != nil {
@@ -293,5 +299,5 @@ func (t *Tools) registerSources(s *mcp.Server) {
 			"An identity a person settled (set_artist_id) is kept, and nothing is stored from another page than theirs. Needs the sxsw-write group."}, t.RecordLastfm)
 	mcp.AddTool(s, &mcp.Tool{Name: "set_artist_id",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &f, IdempotentHint: true, Title: "Settle an artist's identity in a source"},
-		Description: "Settle which entry in an outside source (musicbrainz, lastfm, deezer, discogs, youtube, youtube_topic) is a showcase artist, as a person decided it. Jobs and routines don't overwrite it, and go on fetching what it says. What was stored from another entry (figures, tags, similar artists, top tracks) is deleted. Needs the sxsw-write group."}, t.SetArtistID)
+		Description: "Settle which entry in an outside source (musicbrainz, lastfm, deezer, discogs, youtube, youtube_topic, spotify) is a showcase artist, as a person decided it. Jobs and routines don't overwrite it, and go on fetching what it says. What was stored from another entry (figures, tags, similar artists, top tracks, a playlist) is deleted. Needs the sxsw-write group."}, t.SetArtistID)
 }

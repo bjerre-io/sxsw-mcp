@@ -316,6 +316,7 @@ func (t *Tools) RegisterWrite(s *mcp.Server) {
 		Description: "Record a refresh routine run: category, rows added and changed, notes. Needs the sxsw-write group."}, t.LogRefresh)
 	t.registerSources(s)
 	t.registerInsights(s)
+	t.registerSpotify(s)
 	t.registerVideos(s)
 	t.registerLineup(s)
 	t.registerResearch(s)
