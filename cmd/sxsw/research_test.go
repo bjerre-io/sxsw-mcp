@@ -215,6 +215,9 @@ func TestResearch(t *testing.T) {
 	if code, _, _ := get(t, srv, "/sxsw/api/v1/artists/999999/research", webToken(t, nil)); code != 404 {
 		t.Errorf("unknown artist: %d", code)
 	}
+	if out := ok(r, "query", j{"sql": "SELECT prompt FROM prompts WHERE name = 'artist_summary' AND prompt LIKE '%source once, in the first sentence%' AND prompt LIKE '%give the source''s year%'"}); !strings.Contains(fmt.Sprint(out["rows"]), "60-100 words") {
+		t.Errorf("the wording rules of 00017 are not in the prompt: %v", out)
+	}
 	if out := ok(r, "query", j{"sql": "SELECT count(*) FROM artist_docs, outlets, artist_summary, artist_research"}); out["rows"] == nil {
 		t.Errorf("query: %v", out)
 	}

@@ -122,7 +122,8 @@ func (s Source) facts() string {
 }
 
 // Check holds a summary against the sources it cites: every sentence cites, only sources
-// that are in the list, and has no name, number or quote they don't have. It returns the
+// that are in the list, and has no name, number or quote they don't have. An outlet that is
+// only probably about the act is named the first time. It returns the
 // text with its citations numbered as they come, and what is wrong. A sentence's first word
 // has a capital anyway, so a one-word name there goes unnoticed.
 func Check(name, text string, sources []Source) (string, []Citation, []string) {
@@ -140,6 +141,7 @@ func Check(name, text string, sources []Source) (string, []Citation, []string) {
 	case !thin && (len(all) < 2 || len(all) > 6):
 		bad("3-5 sentences, not %d", len(all))
 	}
+	introduced := map[int]bool{} // sources whose outlet a sentence that cites them has named
 	for _, s := range all {
 		short := strings.ReplaceAll(s, nameMark, name)
 		if r := []rune(short); len(r) > 60 {
@@ -149,7 +151,7 @@ func Check(name, text string, sources []Source) (string, []Citation, []string) {
 			bad("%q does not end with a citation like [1]", short)
 		}
 		var facts []string
-		probable, outlets := true, []string{}
+		probable, cited := true, []int{}
 		for _, m := range cite.FindAllStringSubmatch(s, -1) {
 			n, err := strconv.Atoi(m[1])
 			if err != nil || n < 1 || n > len(sources) {
@@ -159,21 +161,22 @@ func Check(name, text string, sources []Source) (string, []Citation, []string) {
 			src := sources[n-1]
 			facts = append(facts, src.facts())
 			probable = probable && src.Match == "probable"
-			outlets = append(outlets, src.outletName())
+			cited = append(cited, n)
 		}
 		if len(facts) == 0 {
 			continue
 		}
 		known := strings.Join(facts, " | ")
 		plain := cite.ReplaceAllString(s, " ")
-		if probable {
-			named := false
-			for _, o := range outlets {
-				named = named || has(fold(plain), fold(o))
+		named := false
+		for _, n := range cited {
+			if has(fold(plain), fold(sources[n-1].outletName())) {
+				introduced[n] = true
 			}
-			if !named {
-				bad("%q rests on a probable source only: say whose word it is (per %s)", short, outlets[0])
-			}
+			named = named || introduced[n]
+		}
+		if probable && !named {
+			bad("%q rests on a probable source only, not named so far: say whose word it is, once (per %s)", short, sources[cited[0]-1].outletName())
 		}
 		for _, q := range quoted.FindAllStringSubmatch(plain, -1) {
 			if strings.Contains(q[1], nameMark) {

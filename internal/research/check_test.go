@@ -55,6 +55,30 @@ func TestCheck(t *testing.T) {
 	}
 }
 
+// A probable source is named once, where it first stands alone.
+func TestCheckNamesOnce(t *testing.T) {
+	page := func(id int64, outlet string) Source {
+		return Source{ID: id, Outlet: p(outlet), Kind: "feature", Match: "probable", Extract: Extract{Claims: []Claim{{"members", "a loud trio from Leeds who tour in a van"}}}}
+	}
+	two := []Source{page(1, "Volume One"), page(2, "Crack")}
+	const rest = " They are a loud trio who tour in a van and play all that they have written in one long and loud set without a pause for breath"
+	for _, x := range []struct {
+		text string
+		ok   bool
+	}{
+		{"Per Volume One, they are a loud trio from Leeds [1]." + rest + " [1]." + rest + " [1].", true},
+		{"They are a loud trio from Leeds [1]." + rest + ", per Volume One [1]." + rest + " [1].", false}, // named too late
+		{"Per Volume One, they are a loud trio from Leeds [1]." + rest + " [2]." + rest + " [1].", false}, // the other one never is
+		{"Per Volume One, they are a loud trio from Leeds [1]." + rest + " [2][1]." + rest + " [1].", true},
+		{"Per Volume One, they are a loud trio from Leeds [1]." + rest + ", Crack adds [2]." + rest + " [2].", true},
+	} {
+		_, _, problems := Check("Some Act", x.text, two)
+		if x.ok != (len(problems) == 0) || !x.ok && !strings.Contains(strings.Join(problems, "; "), "say whose word it is") {
+			t.Errorf("%s: %q", x.text, problems)
+		}
+	}
+}
+
 func TestJudge(t *testing.T) {
 	a := act{name: "gash", hometown: p("Eau Claire, WI"), country: "USA", places: places(), tracks: []string{"Soft Landing"}, linked: []string{"https://gash.example/"}}
 	page := func(id int64, url string, anchors ...string) doc {
