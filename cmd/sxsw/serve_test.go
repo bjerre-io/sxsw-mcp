@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -48,5 +50,52 @@ func TestServeFinishes(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("the server ended before it had answered")
+	}
+}
+
+// A client that listens for changed tools keeps its request open until it leaves; a server
+// told to stop ends it with an answer and doesn't wait for the client.
+func TestServeEndsListens(t *testing.T) {
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	srv, _, _ := setupCtx(t, ctx)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, &http.Server{Handler: srv.Config.Handler}, ln, 3*time.Second) }()
+
+	req, err := http.NewRequest("POST", "http://"+ln.Addr().String()+"/mcp/sxsw", strings.NewReader(`{"jsonrpc": "2.0", "id": 7,
+		"method": "subscriptions/listen", "params": {"notifications": {"toolsListChanged": true}, "_meta": {
+		"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {},
+		"io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]string{
+		"Authorization": "Bearer " + token(t, nil, key), "Content-Type": "application/json",
+		"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "subscriptions/listen",
+	} {
+		req.Header.Set(k, v)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	stream := bufio.NewReader(res.Body)
+	for got := ""; !strings.Contains(got, "subscriptions/acknowledged"); {
+		line, err := stream.ReadString('\n')
+		if got += line; err != nil {
+			t.Fatalf("status %d, no acknowledgement: %v\n%s", res.StatusCode, err, got)
+		}
+	}
+	stop()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if rest, err := io.ReadAll(stream); err != nil || !strings.Contains(string(rest), `"result"`) {
+		t.Fatalf("the stream ended with %q, %v", rest, err)
 	}
 }

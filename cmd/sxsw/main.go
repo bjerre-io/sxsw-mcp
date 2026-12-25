@@ -227,6 +227,23 @@ func serve(ctx context.Context, srv *http.Server, ln net.Listener, grace time.Du
 	return nil
 }
 
+// endListens answers the open subscriptions/listen requests when ctx ends. A client keeps
+// one open for as long as it is there, so serve would wait for it in vain; other requests
+// are left to finish.
+func endListens(ctx context.Context) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(rctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method == "subscriptions/listen" {
+				var cancel context.CancelFunc
+				rctx, cancel = context.WithCancel(rctx)
+				defer cancel()
+				defer context.AfterFunc(ctx, cancel)()
+			}
+			return next(rctx, method, req)
+		}
+	}
+}
+
 type config struct {
 	public, issuer, jwksURL string
 	readGroups, writeGroups []string
@@ -286,6 +303,7 @@ func newMux(ctx context.Context, log *slog.Logger, db *pgxpool.Pool, cfg config,
 		Instructions: "The SXSW tracker: artists, speakers, parties, films, venues for each festival year. " +
 			"Start with search or list_parties; use schema then query for anything else.",
 	})
+	server.AddReceivingMiddleware(endListens(ctx))
 	t.Register(server)
 	t.RegisterWrite(server)
 	go t.SyncPrompts(ctx, server, 5*time.Minute)

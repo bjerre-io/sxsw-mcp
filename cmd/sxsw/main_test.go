@@ -62,7 +62,12 @@ func setup(t *testing.T) (*httptest.Server, *pgxpool.Pool) {
 
 // setupSound is setup that also returns the sound service (its wake flag, its routes).
 func setupSound(t *testing.T) (*httptest.Server, *pgxpool.Pool, *sound.Service) {
-	ctx, cancel := context.WithCancel(context.Background())
+	return setupCtx(t, context.Background())
+}
+
+// setupCtx is setupSound for a server told to stop when ctx ends.
+func setupCtx(t *testing.T, ctx context.Context) (*httptest.Server, *pgxpool.Pool, *sound.Service) {
+	ctx, cancel := context.WithCancel(ctx)
 	t.Cleanup(cancel)
 	dsn := pgtest.Start(t)
 	pool, err := store.Open(ctx, dsn)
