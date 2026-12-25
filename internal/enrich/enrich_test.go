@@ -51,6 +51,10 @@ func fakes(t *testing.T) (*httptest.Server, *httptest.Server) {
 			js(w, map[string]any{"count": 1, "artists": []any{map[string]any{"id": "mb-gash", "name": "Gash", "country": "US", "disambiguation": "Oregon Death Metal"}}})
 		case r.URL.Path == "/artist" && strings.Contains(q, "Two Tracks"):
 			js(w, map[string]any{"count": 1, "artists": []any{map[string]any{"id": "mb-tt", "name": "Two Tracks", "country": "GB", "area": map[string]any{"name": "Leeds"}}}})
+		case r.URL.Path == "/artist" && strings.Contains(q, "Doppel"): // two that agree
+			js(w, map[string]any{"count": 2, "artists": []any{
+				map[string]any{"id": "mb-d1", "name": "Doppel", "country": "US", "area": map[string]any{"name": "Austin"}},
+				map[string]any{"id": "mb-d2", "name": "Doppel", "country": "US", "area": map[string]any{"name": "Austin"}}}})
 		case r.URL.Path == "/artist":
 			js(w, map[string]any{"count": 0, "artists": []any{}})
 		case r.URL.Path == "/artist/mb-bn":
@@ -115,6 +119,8 @@ func TestRun(t *testing.T) {
 		{"Chelsea Days", "USA", "Oklahoma City, OK", "psychedelic indie"},
 		{"Elsewhere", "USA", "Austin, TX", "rock"},
 		{"Settled", "USA", "Austin, TX", "rock"},
+		{"Doppel", "USA", "Austin, TX", "rock"},
+		{"Broken", "USA", "Austin, TX", "rock"},
 	} {
 		if _, err := pool.Exec(ctx, `INSERT INTO artists (year, name, country, hometown, genre) VALUES (2027, $1, $2, $3, $4)`, a[0], a[1], a[2], a[3]); err != nil {
 			t.Fatal(err)
@@ -125,6 +131,13 @@ func TestRun(t *testing.T) {
 	pool.Exec(ctx, `INSERT INTO artist_ids (artist_id, source, external_id, match, how)
 		SELECT id, s, 'x-' || s, 'match', 'person' FROM artists, unnest(array['musicbrainz', 'deezer']) s WHERE name = 'Settled'`)
 
+	// one whose answer can't be stored
+	if _, err := pool.Exec(ctx, `CREATE FUNCTION no() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+		IF (SELECT name FROM artists WHERE id = NEW.artist_id) = 'Broken' THEN RAISE 'no'; END IF; RETURN NEW; END $$;
+		CREATE TRIGGER no BEFORE INSERT ON artist_ids FOR EACH ROW EXECUTE FUNCTION no()`); err != nil {
+		t.Fatal(err)
+	}
+
 	mb, dz := fakes(t)
 	cfg := Defaults("test", "", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	cfg.MusicBrainz, cfg.Deezer, cfg.MBInterval = mb.URL, dz.URL, 0
@@ -133,7 +146,7 @@ func TestRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sum.Artists != 10 || sum.MB["match"] != 3 || sum.MB["not_found"] != 2 || sum.Errors != 2 || sum.Kept != 2 || sum.Snapshots != 2 || sum.TopTracks != 2 {
+	if sum.Artists != 12 || sum.MB["match"] != 3 || sum.MB["not_found"] != 2 || sum.Errors != 3 || sum.Kept != 2 || sum.Snapshots != 2 || sum.TopTracks != 2 {
 		t.Fatalf("summary: %+v", sum)
 	}
 	var tops []string
@@ -156,12 +169,13 @@ func TestRun(t *testing.T) {
 		got[k] = v
 	}
 	for k, want := range map[string]string{
-		"Black Nylon./musicbrainz": "match country+city mb-bn",  // Dublin in the disambiguation
-		"Black Nylon./deezer":      "match mb-link 777",         // from MusicBrainz's link
-		"gash/musicbrainz":         "uncertain country mb-gash", // country alone isn't enough
-		"gash/deezer":              "shared_name name ",         // two Deezer artists of the name
-		"Two Tracks/musicbrainz":   "match country+city mb-tt",  // Leeds as the area, GB for UK
-		"Two Tracks/deezer":        "match tracks 55",           // a top track among the recordings
+		"Black Nylon./musicbrainz": "match country+city mb-bn",     // Dublin in the disambiguation
+		"Black Nylon./deezer":      "match mb-link 777",            // from MusicBrainz's link
+		"gash/musicbrainz":         "uncertain country mb-gash",    // country alone isn't enough
+		"gash/deezer":              "shared_name name ",            // two Deezer artists of the name
+		"Two Tracks/musicbrainz":   "match country+city mb-tt",     // Leeds as the area, GB for UK
+		"Two Tracks/deezer":        "match tracks 55",              // a top track among the recordings
+		"Doppel/musicbrainz":       "uncertain country+city mb-d1", // two of them: for a person
 		"Settled/musicbrainz":      "match person x-musicbrainz",
 		"Settled/deezer":           "match person x-deezer",
 		"Nobody/musicbrainz":       "not_found  ",          // asked twice, empty both times

@@ -103,17 +103,12 @@ func (b *Background) Start(ctx context.Context, year int, what string) bool {
 // interval after the last run logged under category (so a restart doesn't start one at
 // once). A run already going (the other schedule, or a tool's) is waited for.
 func (b *Background) Schedule(ctx context.Context, every time.Duration, category, what string) {
+	failed := false
 	for {
 		var last time.Time
 		b.Pool.QueryRow(ctx, `SELECT coalesce(max(run_at), 'epoch') FROM refresh_log WHERE category = $1`, category).Scan(&last)
-		wait := time.Until(last.Add(every))
-		if wait < time.Minute {
-			wait = time.Minute
-		}
-		select {
-		case <-ctx.Done():
+		if !sleep(ctx, pause(time.Until(last.Add(every)), failed)) {
 			return
-		case <-time.After(wait):
 		}
 		var year int
 		if err := b.Pool.QueryRow(ctx, `SELECT coalesce(max(year), 0) FROM artists`).Scan(&year); err == nil && year > 0 {
@@ -129,7 +124,17 @@ func (b *Background) Schedule(ctx context.Context, every time.Duration, category
 				return
 			}
 		}
+		failed = b.Status().Error != ""
 	}
+}
+
+// pause: how long to wait for a run that is due in so long. One that failed may have logged
+// nothing, and would be due at once: the sources are not asked again and again.
+func pause(due time.Duration, failed bool) time.Duration {
+	if failed {
+		return max(due, time.Hour)
+	}
+	return max(due, time.Minute)
 }
 
 func sleep(ctx context.Context, d time.Duration) bool {

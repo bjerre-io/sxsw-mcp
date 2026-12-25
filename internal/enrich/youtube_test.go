@@ -344,3 +344,61 @@ func TestYouTubeQuotaAndKey(t *testing.T) {
 		t.Error("no key: want skipped")
 	}
 }
+
+// One act with a bad MusicBrainz id costs only its links; a channel its band left is not
+// theirs; and a key that is refused ends the run early.
+func TestYouTubeOneFails(t *testing.T) {
+	ctx := context.Background()
+	pool, _, cfg := ytSetup(t)
+	pool.Exec(ctx, `INSERT INTO artist_ids (artist_id, source, external_id, match, how) SELECT id, 'musicbrainz', 'https://gone', 'match', 'person' FROM artists WHERE name = 'Bed'`)
+	mb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/artist/mb-lg") {
+			http.NotFound(w, r)
+			return
+		}
+		link := func(id string, ended bool) any {
+			return map[string]any{"ended": ended, "url": map[string]any{"resource": "https://www.youtube.com/channel/" + id}}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"relations": []any{link(ch("FAN"), true), link(ch("LG"), false)}})
+	}))
+	defer mb.Close()
+	cfg.MusicBrainz = mb.URL
+	sum, err := RunYouTube(ctx, pool, 2027, cfg)
+	if err != nil || sum.Stopped != "" || sum.Errors != 0 {
+		t.Fatalf("%+v %v", sum, err)
+	}
+	if got := identityOf(pool, "Bed", "youtube"); got != "shared_name name" {
+		t.Errorf("Bed: %q", got)
+	}
+	var channel string
+	pool.QueryRow(ctx, `SELECT i.external_id FROM artist_ids i JOIN artists a ON a.id = i.artist_id WHERE a.name = 'Little Grandad' AND i.source = 'youtube'`).Scan(&channel)
+	if channel != ch("LG") {
+		t.Errorf("Little Grandad's channel: %s", channel)
+	}
+
+	for i := range 6 {
+		pool.Exec(ctx, `INSERT INTO artists (year, name) VALUES (2028, 'Act ' || $1::int)`, i)
+	}
+	asked := 0
+	no := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		http.Error(w, "keyInvalid", 403)
+	}))
+	defer no.Close()
+	cfg.YouTube = no.URL
+	if sum, err = RunYouTube(ctx, pool, 2028, cfg); err == nil || asked != 3 || sum.Errors != 2 {
+		t.Errorf("a refused key: %d asked, %+v, %v", asked, sum, err)
+	}
+}
+
+func TestPause(t *testing.T) {
+	for _, c := range []struct {
+		due    time.Duration
+		failed bool
+		want   time.Duration
+	}{{-time.Hour, false, time.Minute}, {3 * time.Hour, false, 3 * time.Hour}, {-time.Hour, true, time.Hour}, {3 * time.Hour, true, 3 * time.Hour}} {
+		if got := pause(c.due, c.failed); got != c.want {
+			t.Errorf("due in %s, failed %v: %s", c.due, c.failed, got)
+		}
+	}
+}

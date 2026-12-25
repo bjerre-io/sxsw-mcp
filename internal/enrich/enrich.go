@@ -80,7 +80,7 @@ type Summary struct {
 	MB        map[string]int `json:"musicbrainz"`
 	Deezer    map[string]int `json:"deezer"`
 	Kept      int            `json:"kept_person"`
-	Errors    int            `json:"errors"` // artists a source did not answer for, twice
+	Errors    int            `json:"errors"` // artists a source did not answer for, or whose answer could not be kept
 	Snapshots int            `json:"fan_snapshots"`
 	TopTracks int            `json:"top_track_lists"`
 	YouTube   *YTSummary     `json:"youtube,omitempty"`
@@ -335,7 +335,7 @@ func (r *runner) musicbrainz(ctx context.Context, a artist) (identity, *mbArtist
 	case len(sure) == 1:
 		return identity{"match", sure[0].ID, sure[0].Name, hows[0], sure[0].Disambiguation}, &sure[0], nil
 	case len(sure) > 1:
-		return identity{"uncertain", "", "", "", fmt.Sprintf("%d entries in %s agree", len(sure), a.country)}, nil, nil
+		return identity{"uncertain", sure[0].ID, sure[0].Name, hows[0], fmt.Sprintf("%d entries in %s agree", len(sure), a.country)}, nil, nil
 	case len(same) > 0:
 		return identity{"uncertain", same[0].ID, same[0].Name, "country", fmt.Sprintf("%d same-name in %s, nothing else agrees: %s", len(same), a.country, same[0].Disambiguation)}, nil, nil
 	case len(unplaced) > 0:
@@ -498,10 +498,10 @@ func (r *runner) act(ctx context.Context, pool *pgxpool.Pool, a artist, today st
 			log.Warn("musicbrainz", "err", err)
 			return sum, true, nil // without MusicBrainz the Deezer check can't be done either
 		}
-		sum.MB[id.match]++
 		if err := writeID(ctx, pool, a.id, "musicbrainz", id, today); err != nil {
 			return sum, false, err
 		}
+		sum.MB[id.match]++
 		if entry != nil {
 			mbid = entry.ID
 			if err := writeTags(ctx, pool, a.id, entry, today); err != nil {
@@ -532,10 +532,10 @@ func (r *runner) act(ctx context.Context, pool *pgxpool.Pool, a artist, today st
 		log.Warn("deezer", "err", err)
 		return sum, true, nil
 	}
-	sum.Deezer[id.match]++
 	if err := writeID(ctx, pool, a.id, "deezer", id, today); err != nil {
 		return sum, false, err
 	}
+	sum.Deezer[id.match]++
 	if id.match == "match" {
 		if _, err := pool.Exec(ctx, `
 			INSERT INTO artist_stats (artist_id, source, taken, fans) VALUES ($1, 'deezer', $2, $3)
@@ -601,7 +601,12 @@ func Run(ctx context.Context, pool *pgxpool.Pool, year int, cfg Config) (Summary
 			}
 			one, again, err := r.act(ctx, pool, a, today)
 			if err != nil {
-				return refused, err
+				if ctx.Err() != nil {
+					return refused, err
+				}
+				// Whatever is wrong with this one, the others are still looked up.
+				r.cfg.Log.Error("enrichment", "artist", a.name, "err", err)
+				again = true
 			}
 			if again {
 				refused = append(refused, a)

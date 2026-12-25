@@ -37,7 +37,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-var errQuota = errors.New("youtube: daily quota spent")
+var (
+	errQuota   = errors.New("youtube: daily quota spent")
+	errRefused = errors.New("youtube refused the request")
+)
 
 var pacific = func() *time.Location {
 	l, err := time.LoadLocation("America/Los_Angeles")
@@ -277,7 +280,7 @@ func (y *yt) call(ctx context.Context, path string, q url.Values, cost int, out 
 				time.Now().In(pacific).Format(time.DateOnly), y.cfg.YouTubeDailyUnits)
 			return false, errQuota
 		case res.StatusCode != 200:
-			return false, fmt.Errorf("youtube %s: %s: %.300s", path, res.Status, body)
+			return false, fmt.Errorf("%w: %s: %s: %.300s", errRefused, path, res.Status, body)
 		}
 		return true, json.Unmarshal(body, out)
 	}
@@ -503,6 +506,7 @@ func (y *yt) run(ctx context.Context, year int) error {
 			return err
 		}
 	}
+	refused := 0 // in a row
 	for _, a := range artists {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -511,12 +515,17 @@ func (y *yt) run(ctx context.Context, year int) error {
 			if errors.Is(err, errQuota) || ctx.Err() != nil {
 				return err
 			}
-			if !errors.Is(err, errTransient) {
+			// Refused once is this act's (a private playlist); again and again, the key's.
+			if !errors.Is(err, errRefused) {
+				refused = 0
+			} else if refused++; refused == 3 {
 				return err
 			}
 			y.cfg.Log.Warn("youtube", "artist", a.name, "err", err)
 			y.sum.Errors++
+			continue
 		}
+		refused = 0
 	}
 	return nil
 }
@@ -820,17 +829,17 @@ func (y *yt) channel(ctx context.Context, a *ytArtist) error {
 	settled := false
 	// 1. MusicBrainz's URL relation
 	if a.mbid != "" {
-		var rel struct {
-			Relations []struct {
-				URL struct {
-					Resource string `json:"resource"`
-				} `json:"url"`
-			} `json:"relations"`
-		}
-		if err := y.get(ctx, fmt.Sprintf("%s/artist/%s?inc=url-rels&fmt=json", y.cfg.MusicBrainz, a.mbid), true, &rel); err != nil {
+		rels, err := y.relations(ctx, a.mbid)
+		if errors.Is(err, errTransient) || ctx.Err() != nil {
 			return err
 		}
-		for _, x := range rel.Relations {
+		if err != nil { // a wrong or deleted entry: the search below may still find the channel
+			y.cfg.Log.Warn("youtube: musicbrainz links", "artist", a.name, "err", err)
+		}
+		for _, x := range rels {
+			if x.Ended { // a channel they left
+				continue
+			}
 			var found []ytChannel
 			if m := ytChannelURL.FindStringSubmatch(x.URL.Resource); m != nil {
 				cs, err := y.channels(ctx, []string{m[1]}, "")

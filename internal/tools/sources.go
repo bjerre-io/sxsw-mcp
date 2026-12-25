@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -47,6 +48,15 @@ type SetArtistIDArgs struct {
 	ExternalID   *string `json:"external_id,omitempty" jsonschema:"MBID, Deezer artist id, YouTube channel id (UC…); for lastfm the page name"`
 	ExternalName *string `json:"external_name,omitempty"`
 	Note         *string `json:"note,omitempty"`
+}
+
+// idForms: what an id looks like in the sources that are asked by it, alone or at the end of
+// its page's address. Anything else there would fail in every run.
+var idForms = map[string]*regexp.Regexp{
+	"musicbrainz":   regexp.MustCompile(`^(?:https?://(?:\w+\.)?musicbrainz\.org/artist/)?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:[/?#].*)?$`),
+	"deezer":        regexp.MustCompile(`^(?:https?://(?:www\.)?deezer\.com/(?:[a-z]{2}/)?artist/)?(\d+)(?:[/?#].*)?$`),
+	"youtube":       regexp.MustCompile(`^(?:https?://(?:\w+\.)?youtube\.com/channel/)?(UC[A-Za-z0-9_-]{22})(?:[/?#].*)?$`),
+	"youtube_topic": regexp.MustCompile(`^(?:https?://(?:\w+\.)?youtube\.com/channel/)?(UC[A-Za-z0-9_-]{22})(?:[/?#].*)?$`),
 }
 
 var matchValues = map[string]bool{"match": true, "shared_name": true, "uncertain": true, "not_found": true}
@@ -188,6 +198,13 @@ func (t *Tools) SetArtistID(ctx context.Context, req *mcp.CallToolRequest, a Set
 	}
 	if !matchValues[a.Match] {
 		return toolError(fmt.Errorf("match must be match, shared_name, uncertain or not_found"))
+	}
+	if form := idForms[a.Source]; form != nil && a.ExternalID != nil && *a.ExternalID != "" {
+		m := form.FindStringSubmatch(strings.TrimSpace(*a.ExternalID))
+		if m == nil {
+			return toolError(fmt.Errorf("external_id %q is not an id of %s: want an MBID, a Deezer artist number or a YouTube channel id (UC…), or that page's address", *a.ExternalID, a.Source))
+		}
+		a.ExternalID = &m[1]
 	}
 	err := t.writeTx(ctx, func(tx pgx.Tx) error {
 		id, err := artistID(ctx, tx, a.Year, a.Name)
