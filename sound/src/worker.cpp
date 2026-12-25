@@ -110,7 +110,7 @@ std::optional<std::string> Worker::download(const std::string& url) {
     auto r = web_.get(url, o);
     if (r.status == 200 && !r.body.empty()) return std::move(r.body);
     std::println(stderr, "  preview: {}", r.status ? "HTTP " + std::to_string(r.status) : r.error);
-    if (r.status >= 400 && r.status < 500) return std::nullopt;  // expired or gone: not retried
+    if (!passing(r)) return std::string();  // expired, gone or no preview: not retried
     sleepFor(std::chrono::seconds(3 * attempt));
   }
   return std::nullopt;
@@ -155,7 +155,10 @@ Worker::Outcome Worker::artist(const json& a, int year) {
     if (stop) return Outcome::Error;
     auto bytes = download(c.preview);
     c.preview.assign(c.preview.size(), '\0');
-    if (!bytes) continue;
+    // Without an answer nothing is known of this track: a result now would stand for the
+    // artist (for 30 days when it has too few clips), so it is left for the next run.
+    if (!bytes) return Outcome::Error;
+    if (bytes->empty()) continue;
     try {
       MemFile mem(*bytes);
       bytes->clear();

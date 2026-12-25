@@ -242,6 +242,21 @@ static void testBodyRules() {
   CHECK(!checkBody(bad).empty());
 }
 
+void testPassing() {
+  auto status = [](long s) { return passing({s, "", "", false}); };
+  for (long s : {0L, 408L, 429L, 500L, 503L}) CHECK(status(s));
+  for (long s : {200L, 302L, 403L, 404L, 410L}) CHECK(!status(s));
+  CHECK(!passing({0, "", "response too large", true}));
+  // An address that can't be fetched is not asked for again.
+  Curl c;
+  Curl::Options o;
+  o.httpsOnly = true;
+  auto r = c.get("http://127.0.0.1:1/x.mp3", o);
+  CHECK(r.status == 0 && !passing(r));
+  r = c.get("https://127.0.0.1:1/x.mp3", o);
+  CHECK(r.status == 0 && passing(r));
+}
+
 int main() {
   testFold();
   testSkipped();
@@ -249,6 +264,7 @@ int main() {
   testItunes();
   testSummary();
   testBodyRules();
+  testPassing();
   if (failures) {
     std::println(stderr, "{} checks failed", failures);
     return 1;

@@ -15,7 +15,12 @@ struct Response {
   long status = 0;    // 0 when the request failed before an answer
   std::string body;
   std::string error;  // curl's message when status is 0
+  bool final = false; // status 0 and it would be again: too large, or no address to fetch
 };
+
+// passing: the failure may be over later (no answer, too many requests, the server's own
+// error), so it says nothing about what was asked for.
+bool passing(const Response& r);
 
 class Curl {
  public:

@@ -40,7 +40,8 @@ class Worker {
   enum class Outcome { Posted, Error, Conflict };
   Outcome artist(const nlohmann::json& a, int year);
 
-  // Network with retries; nullopt when the source stayed unreachable.
+  // Network with retries; nullopt when the source stayed unreachable. A preview that is
+  // gone is an empty string.
   std::optional<nlohmann::json> deezerTop(const std::string& id);
   std::optional<nlohmann::json> itunesSearch(const std::string& term);
   std::optional<std::string> download(const std::string& url);

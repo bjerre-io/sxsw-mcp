@@ -94,9 +94,15 @@ Response Curl::perform(const std::string& url, const std::string* postBody, cons
   if (rc != CURLE_OK) {
     r.error = sink.overflow ? "response too large" : curl_easy_strerror(rc);
     r.status = 0;
+    r.final = sink.overflow || rc == CURLE_URL_MALFORMAT || rc == CURLE_UNSUPPORTED_PROTOCOL;
     r.body.clear();
   }
   return r;
+}
+
+bool passing(const Response& r) {
+  if (r.status == 0) return !r.final;
+  return r.status == 408 || r.status == 429 || r.status >= 500;
 }
 
 Api::Api(std::string socket, std::string base, std::string token)

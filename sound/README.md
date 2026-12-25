@@ -49,7 +49,9 @@ sxsw-sound model-set                              # prints the model_set string
    keeping a song only when its folded `artistName` equals the folded artist name and
    its folded `trackName` contains the folded top-track title (fold: lower case,
    accents stripped, punctuation and a leading "the " dropped); up to five, at most
-   one search every 3.1 s.
+   one search every 3.1 s. A preview that is gone (4xx) or too large is left out; one
+   that can't be had for now (no answer, 408, 429, 5xx, after three tries) leaves the
+   whole artist for the next run, so a bad minute isn't stored as `too_few_clips`.
 2. **Audio in memory**: the preview bytes go into an anonymous `memfd_create` file and
    Essentia's MonoLoader reads `/proc/self/fd/N`, so decoding and resampling are
    exactly MonoLoader's and nothing is written to a disk (checked with strace: the
