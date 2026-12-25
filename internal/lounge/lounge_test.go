@@ -36,6 +36,21 @@ func eventually(t *testing.T, what string, f func() bool) {
 	t.Fatal(what)
 }
 
+// What comes after the disconnect in the same breath, or after Forget, is let go.
+func TestEventsAfterTheEnd(t *testing.T) {
+	const news = `[2,["onStateChange",{"state":"1","currentTime":"3","videoId":"aaaaaaaaaaa"}]]`
+	for _, first := range []string{`[1,["loungeScreenDisconnected"]],`, `[1,["loungeScreenDisconnected"]],[1,["loungeScreenDisconnected"]],`, ""} {
+		x := &session{s: &Service{}, cancel: func() {}, changed: make(chan struct{})}
+		if first == "" {
+			x.end()
+		}
+		x.hear(strings.NewReader("99 [" + first + news + "]"))
+		if x.end(); !x.over || x.now.State != "" {
+			t.Errorf("%q: %+v", first, x.now)
+		}
+	}
+}
+
 func TestLounge(t *testing.T) {
 	s, tv, srv, log := start(t)
 	ctx := context.Background()

@@ -423,6 +423,9 @@ var states = map[string]string{"-1": "ended", "0": "ended", "1": "playing", "2":
 func (x *session) event(n int, name string, args []json.RawMessage) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	if x.over { // the rest of what was being read: nobody waits for it, and changed is closed
+		return
+	}
 	x.last = max(x.last, n)
 	text := func() (s string) {
 		if len(args) > 0 {
@@ -436,10 +439,8 @@ func (x *session) event(n int, name string, args []json.RawMessage) {
 	case "S":
 		x.gid = text()
 	case "loungeScreenDisconnected":
-		if !x.over {
-			x.over = true
-			close(x.changed)
-		}
+		x.over = true
+		close(x.changed)
 		x.cancel()
 	case "nowPlaying", "onStateChange", "adPlaying":
 		var a struct {
