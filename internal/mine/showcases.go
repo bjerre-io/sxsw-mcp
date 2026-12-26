@@ -143,10 +143,10 @@ func standing(b Bill, points func(*items.Item) (float64, bool)) Standing {
 }
 
 func own(it *items.Item) (float64, bool) {
-	if it.Rating == nil {
+	if !it.Rated() {
 		return 0, false
 	}
-	return float64(value[it.Rating.Triage]), true
+	return float64(value[*it.Rating.Triage]), true
 }
 
 // Showcases returns a year's bills by night, each night's best first; those with too
@@ -186,7 +186,7 @@ func Showcases(ctx context.Context, tx pgx.Tx, sub string, year int, crew bool) 
 	for i, b := range all {
 		out[i] = Showcase{b, standing(b, points)}
 		for _, a := range b.Acts {
-			if crew && a.Item != nil && a.Item.Rating == nil {
+			if crew && a.Item != nil && !a.Item.Rated() {
 				out[i].Standing.LeftOut++
 			}
 		}
@@ -246,8 +246,8 @@ func ShowcaseList(ctx context.Context, tx pgx.Tx, sub string, id int64, what str
 		if a.Item == nil {
 			continue
 		}
-		r := a.Item.Rating
-		if what == "rest" && r == nil || what == "again" && r != nil && r.Triage != "must" && s.Standing.Musts > 0 {
+		rated := a.Item.Rated()
+		if what == "rest" && !rated || what == "again" && rated && *a.Item.Rating.Triage != "must" && s.Standing.Musts > 0 {
 			ids = append(ids, a.Item.ID)
 		}
 	}

@@ -27,7 +27,7 @@ func Table(kind string) (string, bool) { t, ok := tables[kind]; return t, ok }
 
 // Rating is a person's rating of one item.
 type Rating struct {
-	Triage string  `json:"triage"`
+	Triage *string `json:"triage"` // null: stars or a note only, and not rated yet
 	Stars  *int    `json:"stars"`
 	Note   *string `json:"note"`
 	// NoteShared: the person's crew may read the note.
@@ -105,8 +105,8 @@ func read(ctx context.Context, tx pgx.Tx, sub, mode, where, order string, keep f
 			&triage, &stars, &note, &shared, &updated); err != nil {
 			return nil, err
 		}
-		if triage != nil {
-			it.Rating = &Rating{Triage: *triage, Stars: stars, Note: note, NoteShared: shared, Updated: *updated}
+		if updated != nil {
+			it.Rating = &Rating{Triage: triage, Stars: stars, Note: note, NoteShared: shared, Updated: *updated}
 		}
 		it.Genres = under(g, listed)
 		if keep == nil || keep(g, style, listed) {
@@ -115,6 +115,9 @@ func read(ctx context.Context, tx pgx.Tx, sub, mode, where, order string, keep f
 	}
 	return out, rows.Err()
 }
+
+// Rated: the person gave it a must, maybe or skip. Stars and a note alone don't count.
+func (it *Item) Rated() bool { return it.Rating != nil && it.Rating.Triage != nil }
 
 // Match returns a mode's items of a year that match the filter (checked with Check),
 // in the default order of a new list: unrated first, then by listeners (music), then by
@@ -128,7 +131,7 @@ func Match(ctx context.Context, tx pgx.Tx, sub string, year int, mode string, f 
 }
 
 // Arrived: the rows of list_items i, rated or not (r), that are marked as new.
-const Arrived = `(i.arrived AND i.added > now() - interval '14 days' AND r.item_id IS NULL)`
+const Arrived = `(i.arrived AND i.added > now() - interval '14 days' AND r.triage IS NULL)`
 
 // InList returns a list's items in their order.
 func InList(ctx context.Context, tx pgx.Tx, sub, mode string, list int64) ([]Item, error) {

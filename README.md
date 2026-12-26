@@ -248,8 +248,8 @@ groups are enough. Tables: `lists`, `list_items`, `list_positions`, `ratings`, `
   it. `POST /v1/me/crew/join` `{token, as}`: joins (204). Both 404 when the token was
   used, has expired or never existed. Tokens go in bodies only, so that no log has them.
 - `PUT /v1/me/ratings/{kind}/{id}` `{triage, stars, note, note_shared}`: the whole rating (`kind`
-  artist, film or speaker; `triage` must, maybe or skip; `stars` 1-5 and `note`
-  optional; `note_shared` lets the crew read the note). Answers the rating, with `crew` as
+  artist, film or speaker; `triage` must, maybe or skip; `stars` 1-5; `note`; one of the
+  three at least, and without a triage it counts nowhere as rated; `note_shared` lets the crew read the note). Answers the rating, with `crew` as
   below, or null. `DELETE` clears it (204).
 - `GET /v1/me/crew/ratings/{kind}/{id}`: `crew`, how the crew sees one item, or null:
   `ratings` per member (`name`, `you`, `rated`, `triage`, `stars`, `note`), `group`,

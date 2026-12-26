@@ -96,7 +96,7 @@ const listSQL = `
 	       p.item_id, (SELECT rank FROM list_items WHERE list_id = l.id AND item_id = p.item_id),
 	       l.created, l.updated, greatest(l.updated, p.updated) AS opened
 	FROM lists l LEFT JOIN list_positions p ON p.list_id = l.id AND p.sub = $1,
-	  LATERAL (SELECT count(*) AS items, count(r.item_id) AS rated, count(*) FILTER (WHERE ` + items.Arrived + `) AS arrived
+	  LATERAL (SELECT count(*) AS items, count(r.triage) AS rated, count(*) FILTER (WHERE ` + items.Arrived + `) AS arrived
 	    FROM list_items i LEFT JOIN ratings r ON r.item_id = i.item_id AND r.sub = $1
 	      AND r.kind = CASE l.mode WHEN 'music' THEN 'artist' WHEN 'films' THEN 'film' ELSE 'speaker' END
 	    WHERE i.list_id = l.id) n
@@ -476,13 +476,13 @@ func movePositions(ctx context.Context, tx pgx.Tx, list int64, before, now []int
 
 // Rate sets the person's rating of an item, replacing the one before. share lets their
 // crew read the note.
-func Rate(ctx context.Context, tx pgx.Tx, sub, kind string, id int64, triage string, stars *int, note *string, share bool) (*items.Rating, error) {
+func Rate(ctx context.Context, tx pgx.Tx, sub, kind string, id int64, triage *string, stars *int, note *string, share bool) (*items.Rating, error) {
 	table, ok := items.Table(kind)
 	if !ok {
 		return nil, items.Invalid("kind: want artist, film or speaker")
 	}
-	if !slices.Contains([]string{"must", "maybe", "skip"}, triage) {
-		return nil, items.Invalid("triage: want must, maybe or skip")
+	if triage != nil && !slices.Contains([]string{"must", "maybe", "skip"}, *triage) {
+		return nil, items.Invalid("triage: want must, maybe or skip, or null with stars or a note")
 	}
 	if stars != nil && (*stars < 1 || *stars > 5) {
 		return nil, items.Invalid("stars: want 1 to 5, or null")
@@ -492,6 +492,9 @@ func Rate(ctx context.Context, tx pgx.Tx, sub, kind string, id int64, triage str
 		return nil, err
 	}
 	share = share && note != nil
+	if triage == nil && stars == nil && note == nil {
+		return nil, items.Invalid("triage: want must, maybe or skip, or null with stars or a note")
+	}
 	var exists bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+table+` WHERE id = $1)`, id).Scan(&exists); err != nil {
 		return nil, err
@@ -525,7 +528,7 @@ type Rated struct {
 	items.Rating
 }
 
-// Ratings returns the person's ratings, musts first, then by stars and name; year 0,
+// Ratings returns the person's ratings, musts first, those without a triage last, then by stars and name; year 0,
 // kind "" and triage "" mean all.
 func Ratings(ctx context.Context, tx pgx.Tx, sub string, year int, kind, triage string) ([]Rated, error) {
 	if _, ok := items.Table(kind); kind != "" && !ok {

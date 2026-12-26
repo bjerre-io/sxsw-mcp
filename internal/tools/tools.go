@@ -343,7 +343,7 @@ func (t *Tools) Register(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "my_lists", Annotations: ro,
 		Description: "Your own lists from the SXSW web app, and those your crew shares with you (mine false, by whom): name, mode (music, films, speakers), how many items, how many you rated, and where you were. With list_id, that list's items in order with your ratings, and new: what fits its filter by now and comes into it by itself when it is next opened in the app (fixed lists take nothing in). arrived counts those that came in during the last 14 days and aren't rated. Lists are changed in the app."}, t.MyLists)
 	mcp.AddTool(s, &mcp.Tool{Name: "my_ratings", Annotations: ro,
-		Description: "Your own ratings from the SXSW web app: must, maybe or skip per artist, film or speaker, with optional stars (1-5) and note; musts first. Ratings are given in the app, and other people's are never shown."}, t.MyRatings)
+		Description: "Your own ratings from the SXSW web app: must, maybe or skip per artist, film or speaker, with optional stars (1-5) and note; musts first. triage is null where only stars or a note were given: not rated yet. Ratings are given in the app, and other people's are never shown."}, t.MyRatings)
 }
 
 func keys(m map[string]string) []string {

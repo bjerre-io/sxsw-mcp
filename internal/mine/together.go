@@ -148,7 +148,8 @@ type known struct {
 	decisions map[int64]*decided
 }
 
-// gather reads a crew's ratings and decisions of one item, or with id 0 of a year.
+// gather reads a crew's ratings and decisions of one item, or with id 0 of a year. Stars
+// or a note without a triage are no rating yet.
 func gather(ctx context.Context, tx pgx.Tx, crew int64, kind string, id int64, year int) (*known, error) {
 	table, ok := items.Table(kind)
 	if !ok {
@@ -165,7 +166,7 @@ func gather(ctx context.Context, tx pgx.Tx, crew int64, kind string, id int64, y
 	}
 	these := ` AND item_id IN (SELECT id FROM ` + table + ` WHERE CASE WHEN $3::bigint = 0 THEN year = $4 ELSE id = $3 END)`
 	rows, err = tx.Query(ctx, `SELECT item_id, sub, triage, stars, note, note_shared FROM ratings
-		WHERE sub IN (SELECT sub FROM crew_members WHERE crew_id = $1) AND kind = $2`+these, crew, kind, id, year)
+		WHERE sub IN (SELECT sub FROM crew_members WHERE crew_id = $1) AND kind = $2 AND triage IS NOT NULL`+these, crew, kind, id, year)
 	if err != nil {
 		return nil, err
 	}
@@ -380,7 +381,7 @@ func Unsettle(ctx context.Context, tx pgx.Tx, sub, kind string, id int64) error 
 		return err
 	}
 	var rated bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ratings WHERE sub = $1 AND kind = $2 AND item_id = $3)`, sub, kind, id).Scan(&rated); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ratings WHERE sub = $1 AND kind = $2 AND item_id = $3 AND triage IS NOT NULL)`, sub, kind, id).Scan(&rated); err != nil {
 		return err
 	}
 	if !rated {

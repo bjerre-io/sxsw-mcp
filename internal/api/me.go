@@ -155,15 +155,16 @@ func (a *API) deleteList(w http.ResponseWriter, r *http.Request) {
 }
 
 // PUT /v1/me/ratings/{kind}/{id} {triage, stars, note, note_shared}: the whole rating;
-// all but triage are optional, and left out they are cleared. Answers the rating, and as
-// crew what the others think, which the person may see from now on.
+// what is left out is cleared, and something has to be there. Without a triage it doesn't
+// count as rated. Answers the rating, and as
+// crew what the others think, which the person may see once they gave a triage.
 func (a *API) rate(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
 		return
 	}
 	var b struct {
-		Triage string  `json:"triage"`
+		Triage *string `json:"triage"`
 		Stars  *int    `json:"stars"`
 		Note   *string `json:"note"`
 		Shared bool    `json:"note_shared"`

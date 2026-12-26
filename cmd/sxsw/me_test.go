@@ -330,8 +330,8 @@ func TestMyRatings(t *testing.T) {
 		body any
 		want int
 	}{
-		path:                        {j{"stars": 3}, 400},
 		path + "?a":                 {j{"triage": "love"}, 400},
+		path + "?e":                 {j{"triage": nil, "note": " "}, 400},
 		path + "?b":                 {j{"triage": "must", "stars": 6}, 400},
 		path + "?c":                 {j{"triage": "must", "stars": 0}, 400},
 		path + "?d":                 {j{"triage": "must", "note": strings.Repeat("a", 4001)}, 400},

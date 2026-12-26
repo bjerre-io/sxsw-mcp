@@ -72,7 +72,7 @@ func CrewSession(ctx context.Context, tx pgx.Tx, sub string) (*Session, error) {
 	s.Item = found[0]
 	kind, _ := items.Kind(s.Mode)
 	err = tx.QueryRow(ctx, `SELECT count(*) FROM ratings r JOIN crew_members m ON m.sub = r.sub
-		WHERE m.crew_id = (SELECT crew_id FROM crew_members WHERE sub = $1) AND r.kind = $2 AND r.item_id = $3`, sub, kind, id).Scan(&s.Rated)
+		WHERE m.crew_id = (SELECT crew_id FROM crew_members WHERE sub = $1) AND r.kind = $2 AND r.item_id = $3 AND r.triage IS NOT NULL`, sub, kind, id).Scan(&s.Rated)
 	return &s, err
 }
 
