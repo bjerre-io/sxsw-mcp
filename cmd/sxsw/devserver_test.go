@@ -71,7 +71,7 @@ func TestDevServer(t *testing.T) {
 	tvs.Base, tvs.Wait = screens.URL, 2*time.Second
 	mux, err := newMux(ctx, log, pool, config{
 		public: public, issuer: issuer.URL + "/", jwksURL: issuer.URL + "/certs",
-		readGroups: []string{"sxsw"}, writeGroups: []string{"sxsw-write"},
+		readGroups: []string{"sxsw"}, writeGroups: []string{"sxsw-write"}, togetherGroups: []string{"sxsw-together"},
 		apiPrefix: "/sxsw/api", apiAudience: "sxsw-web",
 		enrich: &enrich.Background{Pool: pool, Cfg: enrich.Defaults("dev", "", log)}, sound: &sound.Service{DB: pool, Log: log, Ctx: ctx},
 		tv: tvs, read: read,
@@ -160,9 +160,10 @@ var people = map[string]struct {
 	groups []string
 	life   time.Duration
 }{
-	"ann":  {"Ann", []string{"sxsw", "sxsw-write"}, 15 * time.Minute},
-	"ben":  {"Ben", []string{"sxsw"}, 15 * time.Minute},
-	"kim":  {"Kim", []string{"sxsw"}, 30 * time.Second},
+	"ann":  {"Ann", []string{"sxsw", "sxsw-write", "sxsw-together"}, 15 * time.Minute},
+	"ben":  {"Ben", []string{"sxsw", "sxsw-together"}, 15 * time.Minute},
+	"kim":  {"Kim", []string{"sxsw", "sxsw-together"}, 30 * time.Second},
+	"lee":  {"Lee", []string{"sxsw"}, 15 * time.Minute}, // may not listen together
 	"olga": {"Olga", []string{"other"}, 15 * time.Minute},
 }
 
@@ -197,7 +198,7 @@ func devIssuer(t *testing.T) *httptest.Server {
 		io.WriteString(w, "<!doctype html><meta name=viewport content='width=device-width'><h1>Development sign-in</h1>")
 		mu.Lock()
 		defer mu.Unlock()
-		for _, p := range []string{"ann", "ben", "kim", "olga"} {
+		for _, p := range []string{"ann", "ben", "kim", "lee", "olga"} {
 			io.WriteString(w, "<p>")
 			for i := range workers {
 				n++

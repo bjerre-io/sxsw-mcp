@@ -36,7 +36,7 @@ var otherKey, _ = rsa.GenerateKey(rand.Reader, 2048)
 func token(t *testing.T, claims jwt.MapClaims, signer *rsa.PrivateKey) string {
 	now := time.Now().Unix()
 	base := jwt.MapClaims{"iss": issuer, "aud": []string{"claude-client", public}, "sub": "u1",
-		"typ": "Bearer", "azp": "claude-client", "email": "a@example.com", "groups": []string{"sxsw"},
+		"typ": "Bearer", "azp": "claude-client", "email": "a@example.com", "groups": []string{"sxsw", "sxsw-together"},
 		"iat": now, "exp": now + 900}
 	for k, v := range claims {
 		if v == nil {
@@ -99,7 +99,7 @@ func setupCtx(t *testing.T, ctx context.Context) (*httptest.Server, *pgxpool.Poo
 	ecfg.MusicBrainz, ecfg.Deezer, ecfg.MBInterval = nobody.URL, nobody.URL, 0
 	snd := &sound.Service{DB: pool, Log: log, Ctx: ctx}
 	mux, err := newMux(ctx, log, pool, config{
-		public: public, issuer: issuer, readGroups: []string{"sxsw"}, writeGroups: []string{"sxsw-write"},
+		public: public, issuer: issuer, readGroups: []string{"sxsw"}, writeGroups: []string{"sxsw-write"}, togetherGroups: []string{"sxsw-together"},
 		apiPrefix: "/sxsw/api", apiAudience: "sxsw-web",
 		enrich: &enrich.Background{Pool: pool, Cfg: ecfg}, sound: snd, tv: testTV(t, ctx, log), read: read, accounts: testAccounts,
 	}, keys)

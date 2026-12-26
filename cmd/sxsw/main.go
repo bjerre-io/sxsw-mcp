@@ -8,6 +8,7 @@
 //	JWKS_URL        https://auth.bjerre.io/auth/v1/oidc/certs
 //	READ_GROUPS     sxsw            (comma-separated)
 //	WRITE_GROUPS    sxsw-write
+//	TOGETHER_GROUPS sxsw-together   (may listen together and play on a TV)
 //	API_PREFIX      /sxsw/api       (the JSON API for sxsw-web; unset: off)
 //	API_AUDIENCE    sxsw-web        (the Rauthy client whose tokens the JSON API takes)
 //	ENRICH_EVERY    168h            (MusicBrainz/Deezer enrichment in the background; 0: only on request)
@@ -197,7 +198,8 @@ func run(log *slog.Logger) error {
 	mux, err := newMux(ctx, log, db, config{
 		public: public, issuer: issuer, jwksURL: env("JWKS_URL", strings.TrimSuffix(issuer, "/")+"/oidc/certs"),
 		readGroups: list(env("READ_GROUPS", "sxsw")), writeGroups: list(env("WRITE_GROUPS", "sxsw-write")),
-		apiPrefix: os.Getenv("API_PREFIX"), apiAudience: env("API_AUDIENCE", "sxsw-web"),
+		togetherGroups: list(env("TOGETHER_GROUPS", "sxsw-together")),
+		apiPrefix:      os.Getenv("API_PREFIX"), apiAudience: env("API_AUDIENCE", "sxsw-web"),
 		enrich: bg, sound: snd, tv: tv, read: read, accounts: who,
 	}, nil)
 	if err != nil {
@@ -272,6 +274,7 @@ func endListens(ctx context.Context) mcp.Middleware {
 type config struct {
 	public, issuer, jwksURL string
 	readGroups, writeGroups []string
+	togetherGroups          []string
 	apiPrefix, apiAudience  string
 	enrich                  *enrich.Background
 	sound                   *sound.Service
@@ -368,7 +371,7 @@ func newMux(ctx context.Context, log *slog.Logger, db *pgxpool.Pool, cfg config,
 		}
 		apiVerifier, err := auth.New(ctx, auth.Config{
 			Issuer: issuer, JWKSURL: jwksURL, Audience: cfg.apiAudience,
-			ReadGroups: readGroups, WriteGroups: writeGroups,
+			ReadGroups: readGroups, WriteGroups: writeGroups, TogetherGroups: cfg.togetherGroups,
 		}, keys)
 		if err != nil {
 			return nil, err

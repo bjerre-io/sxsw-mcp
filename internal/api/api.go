@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/bjerre-io/sxsw-mcp/internal/accounts"
+	"github.com/bjerre-io/sxsw-mcp/internal/auth"
 	"github.com/bjerre-io/sxsw-mcp/internal/items"
 	"github.com/bjerre-io/sxsw-mcp/internal/lounge"
 	"github.com/bjerre-io/sxsw-mcp/internal/parties"
@@ -74,18 +75,18 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/me/crew/ratings/{kind}/{id}", a.crewLook)
 	mux.HandleFunc("PUT /v1/me/crew/decisions/{kind}/{id}", a.settle)
 	mux.HandleFunc("DELETE /v1/me/crew/decisions/{kind}/{id}", a.unsettle)
-	mux.HandleFunc("GET /v1/me/crew/session", a.session)
-	mux.HandleFunc("PUT /v1/me/crew/session", a.lead)
-	mux.HandleFunc("PUT /v1/me/crew/session/tv", a.sessionTV)
-	mux.HandleFunc("POST /v1/me/crew/session/move", a.moveSession)
-	mux.HandleFunc("DELETE /v1/me/crew/session", a.endSession)
-	mux.HandleFunc("GET /v1/me/tvs", a.tvs)
-	mux.HandleFunc("POST /v1/me/tvs", a.pairTV)
-	mux.HandleFunc("GET /v1/me/tvs/{id}", a.tvNow)
-	mux.HandleFunc("DELETE /v1/me/tvs/{id}", a.removeTV)
-	mux.HandleFunc("POST /v1/me/tvs/{id}/play", a.tvPlay)
-	mux.HandleFunc("POST /v1/me/tvs/{id}/pause", a.tvCommand((*lounge.Service).Pause))
-	mux.HandleFunc("POST /v1/me/tvs/{id}/resume", a.tvCommand((*lounge.Service).Resume))
+	mux.HandleFunc("GET /v1/me/crew/session", together(a.session))
+	mux.HandleFunc("PUT /v1/me/crew/session", together(a.lead))
+	mux.HandleFunc("PUT /v1/me/crew/session/tv", together(a.sessionTV))
+	mux.HandleFunc("POST /v1/me/crew/session/move", together(a.moveSession))
+	mux.HandleFunc("DELETE /v1/me/crew/session", together(a.endSession))
+	mux.HandleFunc("GET /v1/me/tvs", together(a.tvs))
+	mux.HandleFunc("POST /v1/me/tvs", together(a.pairTV))
+	mux.HandleFunc("GET /v1/me/tvs/{id}", together(a.tvNow))
+	mux.HandleFunc("DELETE /v1/me/tvs/{id}", together(a.removeTV))
+	mux.HandleFunc("POST /v1/me/tvs/{id}/play", together(a.tvPlay))
+	mux.HandleFunc("POST /v1/me/tvs/{id}/pause", together(a.tvCommand((*lounge.Service).Pause)))
+	mux.HandleFunc("POST /v1/me/tvs/{id}/resume", together(a.tvCommand((*lounge.Service).Resume)))
 	mux.HandleFunc("GET /v1/me/together", a.together)
 	mux.HandleFunc("POST /v1/me/together/waiting", a.waitingList)
 	mux.HandleFunc("GET /v1/me/showcases", a.showcases)
@@ -98,6 +99,18 @@ func (a *API) Handler() http.Handler {
 		writeErr(w, http.StatusNotFound, "not_found", "no such route")
 	})
 	return mux
+}
+
+// together lets only those listen together and use a TV who are in a group for it
+// (docver sxsw-web changes/together-for-few.md).
+func together(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if who := auth.FromContext(r.Context()); who == nil || !who.CanListen {
+			writeErr(w, http.StatusForbidden, "forbidden", "listening together isn't turned on for you")
+			return
+		}
+		h(w, r)
+	}
 }
 
 type badRequest struct{ msg string }

@@ -32,6 +32,8 @@ type Config struct {
 	Audience    string   // https://api.bjerre.io/mcp/sxsw (MCP) or sxsw-web (JSON API)
 	ReadGroups  []string // any of these: read tools
 	WriteGroups []string // any of these: write tools as well
+	// TogetherGroups: any of these: listening together and playing on a TV, beside reading.
+	TogetherGroups []string
 }
 
 type Claims struct {
@@ -53,6 +55,8 @@ type Who struct {
 	Client   string
 	CanRead  bool
 	CanWrite bool
+	// CanListen: together with the crew, and on a TV.
+	CanListen bool
 }
 
 type whoKey struct{}
@@ -115,7 +119,8 @@ func (v *Verifier) who(c *Claims) *Who {
 	if c.Checked {
 		address = strings.ToLower(c.Email)
 	}
-	return &Who{Subject: c.Subject, Email: c.Email, Address: address, Client: c.Azp, CanRead: write || anyOf(c.Groups, v.cfg.ReadGroups), CanWrite: write}
+	return &Who{Subject: c.Subject, Email: c.Email, Address: address, Client: c.Azp, CanRead: write || anyOf(c.Groups, v.cfg.ReadGroups), CanWrite: write,
+		CanListen: anyOf(c.Groups, v.cfg.TogetherGroups)}
 }
 
 // Middleware: 401 with resource_metadata (the SDK's) for a missing or invalid token,
