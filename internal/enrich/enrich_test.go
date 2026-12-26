@@ -102,6 +102,22 @@ func fakes(t *testing.T) (*httptest.Server, *httptest.Server) {
 			js(w, map[string]any{"data": []any{map[string]any{"id": 55, "name": "Two Tracks", "nb_fan": 12}}})
 		case r.URL.Path == "/search/artist" && q == "gash":
 			js(w, map[string]any{"data": []any{map[string]any{"id": 1, "name": "Gash"}, map[string]any{"id": 2, "name": "GASH"}}})
+		case r.URL.Path == "/search/artist" && q == "Lone": // one of the name, which has the video's song
+			js(w, map[string]any{"data": []any{map[string]any{"id": 60, "name": "LONE", "nb_fan": 3}}})
+		case r.URL.Path == "/search/artist" && q == "Twin": // two of the name, one with the song
+			js(w, map[string]any{"data": []any{map[string]any{"id": 61, "name": "Twin"}, map[string]any{"id": 62, "name": "twin", "nb_fan": 4}}})
+		case r.URL.Path == "/search/artist" && q == "Both": // two of the name, both with the song
+			js(w, map[string]any{"data": []any{map[string]any{"id": 63, "name": "Both"}, map[string]any{"id": 64, "name": "Both"}}})
+		case r.URL.Path == "/search/artist" && q == "Guest": // the song is another's, who has them as a guest
+			js(w, map[string]any{"data": []any{map[string]any{"id": 65, "name": "Guest"}}})
+		case r.URL.Path == "/search/artist" && (q == "Heap" || q == "New"):
+			js(w, map[string]any{"data": []any{map[string]any{"id": 64, "name": q}}})
+		case r.URL.Path == "/artist/60/top", r.URL.Path == "/artist/62/top", r.URL.Path == "/artist/63/top", r.URL.Path == "/artist/64/top":
+			js(w, map[string]any{"data": []any{map[string]any{"title": "Other"}, map[string]any{"title": "Slow Búrn (Radio Edit)"}}})
+		case r.URL.Path == "/artist/61/top": // contains the song, is another
+			js(w, map[string]any{"data": []any{map[string]any{"title": "Slow Burning"}}})
+		case r.URL.Path == "/artist/65/top":
+			js(w, map[string]any{"data": []any{map[string]any{"title": "Slow Burn", "artist": map[string]any{"id": 2527}}}})
 		case r.URL.Path == "/search/artist":
 			js(w, map[string]any{"data": []any{}})
 		default:
@@ -111,6 +127,32 @@ func fakes(t *testing.T) (*httptest.Server, *httptest.Server) {
 	t.Cleanup(mb.Close)
 	t.Cleanup(dz.Close)
 	return mb, dz
+}
+
+func TestSongsOf(t *testing.T) {
+	for title, want := range map[string]string{
+		"Snorkeler - Slow Burn (Official Music Video)":   "slowburn",
+		"Slow Burn - Snorkeler (Official Video)":         "slowburn",
+		"SNORKELER – Slow Burn [Official Video]":         "slowburn",
+		`Snorkeler, "Slow Burn"`:                         "slowburn",
+		`Snorkeler - "Slow Burn" (Official Music Video)`: "slowburn",
+		"Snorkeler - Slow Burn ft. Someone (Video) by X": "slowburn",
+		"Snorkeler ft. Someone - Slow Burn":              "slowburn",
+		"Snorkeler - Slow Burn - (Official Video)":       "slowburn",
+		"Snorkeler - Slow Burn | Official Video":         "slowburn",
+		"Snorkeler - Snorkeler (Official Video)":         "", // says nothing
+		"Snorkeler - Live at Somewhere":                  "",
+		"Slow Burn (Official Video)":                     "slowburn", // the playlist's description named the act
+		"Snorkeler":                                      "",
+	} {
+		var got []string
+		for k := range songsOf([]string{title}, "snorkeler") {
+			got = append(got, k)
+		}
+		if strings.Join(got, "|") != want {
+			t.Errorf("songsOf(%q) = %q, want %q", title, got, want)
+		}
+	}
 }
 
 // A busy MusicBrainz is asked more often than the others: YouTube pays quota for each try.
@@ -163,10 +205,24 @@ func TestRun(t *testing.T) {
 		{"Doppel", "USA", "Austin, TX", "rock"},
 		{"Broken", "USA", "Austin, TX", "rock"},
 		{"Atoll", "Nauru", "Yaren, Nauru", "rock"},
+		{"Lone", "USA", "Austin, TX", "rock"},
+		{"Twin", "USA", "Austin, TX", "rock"},
+		{"Both", "USA", "Austin, TX", "rock"},
+		{"Guest", "USA", "Austin, TX", "rock"},
+		{"Heap", "USA", "Austin, TX", "rock"},
+		{"New", "USA", "Austin, TX", "rock"},
 	} {
 		if _, err := pool.Exec(ctx, `INSERT INTO artists (year, name, country, hometown, genre) VALUES (2027, $1, $2, $3, $4)`, a[0], a[1], a[2], a[3]); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO artist_videos (artist_id, video_id, kind, rank, title, how)
+		SELECT id, lpad(id::text, 11, 'v'), 'sxsw', 1, name || ' - Slow Burn (Official Video)', 'sxsw-playlist' FROM artists WHERE name IN ('Lone', 'Twin', 'Both', 'Guest', 'Heap', 'New')`); err != nil {
+		t.Fatal(err)
+	}
+	// Last.fm's page of the name: one act's, none, several acts'; New was not looked up yet
+	if _, err := pool.Exec(ctx, `UPDATE artists SET lastfm_match = CASE name WHEN 'Heap' THEN 'shared_name' WHEN 'Lone' THEN 'not_found' ELSE 'match' END WHERE name <> 'New'`); err != nil {
+		t.Fatal(err)
 	}
 	// an earlier link of an act that is no match now, and one of an act MusicBrainz won't answer for
 	pool.Exec(ctx, `INSERT INTO artist_links (artist_id, site, url) SELECT id, 'site', 'https://example.org/' FROM artists WHERE name = 'gash'`)
@@ -213,7 +269,7 @@ func TestRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sum.Artists != 13 || sum.MB["match"] != 4 || sum.MB["not_found"] != 2 || sum.Errors != 3 || sum.Kept != 2 || sum.Snapshots != 3 || sum.TopTracks != 3 {
+	if sum.Artists != 19 || sum.MB["match"] != 4 || sum.MB["not_found"] != 8 || sum.Errors != 3 || sum.Kept != 2 || sum.Snapshots != 5 || sum.TopTracks != 5 {
 		t.Fatalf("summary: %+v", sum)
 	}
 	var tops []string
@@ -243,6 +299,12 @@ func TestRun(t *testing.T) {
 		"Two Tracks/musicbrainz":   "match country+city mb-tt",     // Leeds as the area, GB for UK
 		"Two Tracks/deezer":        "match tracks 55",              // a top track among the recordings
 		"Doppel/musicbrainz":       "uncertain country+city mb-d1", // two of them: for a person
+		"Lone/deezer":              "match video 60",               // has the song of SXSW's video
+		"Twin/deezer":              "match video 62",               // the one of two that has it
+		"Both/deezer":              "shared_name name ",            // both have it
+		"Heap/deezer":              "uncertain video 64",           // Last.fm: several acts of the name
+		"New/deezer":               "uncertain video 64",           // Last.fm not asked yet
+		"Guest/deezer":             "uncertain name 65",            // only as a guest
 		"Settled/musicbrainz":      "match person x-musicbrainz",
 		"Settled/deezer":           "match person x-deezer",
 		"Nobody/musicbrainz":       "not_found  ",          // asked twice, empty both times
@@ -263,8 +325,8 @@ func TestRun(t *testing.T) {
 	var fans, tags int
 	pool.QueryRow(ctx, `SELECT coalesce(sum(fans), 0) FROM artist_stats WHERE source = 'deezer'`).Scan(&fans)
 	pool.QueryRow(ctx, `SELECT count(*) FROM artist_tags WHERE source = 'musicbrainz'`).Scan(&tags)
-	if fans != 57 || tags != 3 {
-		t.Errorf("fans %d (want 40+12, and 5 of the settled one), musicbrainz tags %d (want 2+1)", fans, tags)
+	if fans != 64 || tags != 3 {
+		t.Errorf("fans %d (want 40+12+3+4, and 5 of the settled one), musicbrainz tags %d (want 2+1)", fans, tags)
 	}
 	var left string
 	pool.QueryRow(ctx, `SELECT concat_ws(' ', (SELECT count(*) FROM artist_top_tracks WHERE artist_id = a.id), (SELECT count(*) FROM artist_sound WHERE artist_id = a.id),

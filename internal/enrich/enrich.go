@@ -8,7 +8,10 @@
 //     Country alone is uncertain.
 //   - Deezer: the id from MusicBrainz's URL relations settles it. Otherwise a single
 //     same-name Deezer artist whose top tracks share a title with the MusicBrainz
-//     recordings; several same-name artists are shared_name; no overlap is uncertain.
+//     recordings, or have the song of the act's video in SXSW's playlist; of several, the
+//     only one with that song. Else several are shared_name, one is uncertain. Where
+//     Last.fm's page of the name is not clearly one act's, the song doesn't settle it:
+//     Deezer's may be a heap of several acts too (Orca, gash), and is for a person.
 //   - A lookup that fails (5xx, 429, network) is retried with backoff, then skipped:
 //     nothing is written for it, never not_found.
 //   - Rows a person settled (how = 'person') are not overwritten; tags, fans and top tracks
@@ -244,7 +247,9 @@ type artist struct {
 	id                             int64
 	name, country, hometown, genre string
 	mbPerson, dzPerson             bool
-	mbid, dzid                     string // the entries a person said are theirs
+	mbid, dzid                     string   // the entries a person said are theirs
+	clips                          []string // titles of what SXSW's playlist has of them
+	oneAct                         bool     // Last.fm knows nobody else of the name
 }
 
 // genreTokens: the tracker's free-text genre in pieces ("post-punk / darkwave").
@@ -410,25 +415,81 @@ func (r *runner) deezer(ctx context.Context, a artist, mbid string, rels []mbRel
 			same = append(same, d)
 		}
 	}
-	switch {
-	case len(same) == 0:
+	if len(same) == 0 {
 		return identity{match: "not_found"}, 0, nil
-	case len(same) > 1:
-		return identity{"shared_name", "", same[0].Name, "name", fmt.Sprintf("%d Deezer artists of this name", len(same))}, 0, nil
+	}
+	if len(same) == 1 && mbid != "" {
+		d := same[0]
+		ok, err := r.sharedTrack(ctx, fmt.Sprint(d.ID), mbid)
+		if err != nil {
+			return identity{}, 0, err
+		}
+		if ok {
+			return identity{"match", fmt.Sprint(d.ID), d.Name, "tracks", ""}, d.NbFan, nil
+		}
+	}
+	if songs := songsOf(a.clips, a.name); len(songs) > 0 {
+		var have []dzArtist
+		var song string
+		for _, d := range same {
+			titles, err := r.deezerTop(ctx, fmt.Sprint(d.ID), 100)
+			if err != nil {
+				return identity{}, 0, err
+			}
+			if s := hasSong(titles, songs); s != "" {
+				have, song = append(have, d), s
+			}
+		}
+		if len(have) == 1 {
+			d := have[0]
+			if a.oneAct {
+				return identity{"match", fmt.Sprint(d.ID), d.Name, "video", "has the song of SXSW's video: " + song}, d.NbFan, nil
+			}
+			return identity{"uncertain", fmt.Sprint(d.ID), d.Name, "video",
+				fmt.Sprintf("has the song of SXSW's video (%s), but Last.fm doesn't say that the name is one act's: this page may mix several", song)}, 0, nil
+		}
 	}
 	d := same[0]
-	id := fmt.Sprint(d.ID)
-	if mbid == "" {
-		return identity{"uncertain", id, d.Name, "name", "one Deezer artist of this name; no MusicBrainz entry to check it against"}, 0, nil
+	switch {
+	case len(same) > 1:
+		return identity{"shared_name", "", d.Name, "name", fmt.Sprintf("%d Deezer artists of this name", len(same))}, 0, nil
+	case mbid == "":
+		return identity{"uncertain", fmt.Sprint(d.ID), d.Name, "name", "one Deezer artist of this name; no MusicBrainz entry to check it against"}, 0, nil
 	}
-	ok, err := r.sharedTrack(ctx, id, mbid)
-	if err != nil {
-		return identity{}, 0, err
+	return identity{"uncertain", fmt.Sprint(d.ID), d.Name, "name", "one Deezer artist of this name; no top track among the MusicBrainz recordings"}, 0, nil
+}
+
+// songsOf: the songs that the titles of an act's clips name (clipSongs), normalised, with
+// how they are written. A song called like the act says nothing about who it is, and "Live
+// at …" is none.
+func songsOf(clips []string, act string) map[string]string {
+	out := map[string]string{}
+	for _, c := range clips {
+		found := clipSongs(c, act)
+		if i := strings.IndexAny(c, "(["); i > 0 { // "Name - Song (Official Video) by someone"
+			found = append(found, clipSongs(c[:i], act)...)
+		}
+		for _, s := range found {
+			s = trackCore(s)
+			if k := norm(s); k != "" && k != norm(act) && !hasAny(words(s), performance) {
+				out[k] = s
+			}
+		}
 	}
-	if !ok {
-		return identity{"uncertain", id, d.Name, "name", "one Deezer artist of this name; no top track among the MusicBrainz recordings"}, 0, nil
+	return out
+}
+
+// hasSong: which of the songs is among the tracks, as a whole title ("Song (Radio Edit)"
+// is "Song"); empty: none.
+func hasSong(titles []string, songs map[string]string) string {
+	for _, t := range titles {
+		for _, k := range []string{norm(t), norm(trackCore(t))} {
+			if s := songs[k]; s != "" {
+				return s
+			}
+		}
 	}
-	return identity{"match", id, d.Name, "tracks", ""}, d.NbFan, nil
+	return ""
 }
 
 // sharedTrack: does one of the Deezer artist's top tracks appear among the MusicBrainz
@@ -462,11 +523,11 @@ func (r *runner) sharedTrack(ctx context.Context, dzID, mbid string) (bool, erro
 	return false, nil
 }
 
-// deezerTop: the Deezer artist's own top tracks, most played first. Deezer lists guest
+// deezerTop: up to so many of the Deezer artist's own top tracks, most played first. Deezer lists guest
 // appearances too (Buddy Red on T.I.'s "BIG DOG"); a track whose main artist is
 // someone else is left out, as the sound worker leaves it out of its clips, so the
 // sound due rule (tracks_changed) and YouTube's track matching see the same list.
-func (r *runner) deezerTop(ctx context.Context, dzID string) ([]string, error) {
+func (r *runner) deezerTop(ctx context.Context, dzID string, limit int) ([]string, error) {
 	var top struct {
 		Data []struct {
 			Title  string `json:"title"`
@@ -475,7 +536,7 @@ func (r *runner) deezerTop(ctx context.Context, dzID string) ([]string, error) {
 			} `json:"artist"`
 		} `json:"data"`
 	}
-	if err := r.get(ctx, fmt.Sprintf("%s/artist/%s/top?limit=10", r.cfg.Deezer, dzID), false, &top); err != nil {
+	if err := r.get(ctx, fmt.Sprintf("%s/artist/%s/top?limit=%d", r.cfg.Deezer, dzID, limit), false, &top); err != nil {
 		return nil, err
 	}
 	var out []string
@@ -591,7 +652,7 @@ func (r *runner) act(ctx context.Context, pool *pgxpool.Pool, a artist, today st
 			return sum, false, err
 		}
 		sum.Snapshots++
-		titles, err := r.deezerTop(ctx, id.externalID)
+		titles, err := r.deezerTop(ctx, id.externalID, 10)
 		if err != nil {
 			log.Warn("deezer top", "err", err)
 			return sum, true, nil
@@ -624,7 +685,9 @@ func Run(ctx context.Context, pool *pgxpool.Pool, year int, cfg Config) (Summary
 		SELECT a.id, a.name, coalesce(a.country, ''), coalesce(a.hometown, ''), coalesce(a.genre, ''),
 		       coalesce(mb.how = 'person', false), coalesce(dz.how = 'person', false),
 		       CASE WHEN mb.how = 'person' AND mb.match = 'match' THEN coalesce(mb.external_id, '') ELSE '' END,
-		       CASE WHEN dz.how = 'person' AND dz.match = 'match' THEN coalesce(dz.external_id, '') ELSE '' END
+		       CASE WHEN dz.how = 'person' AND dz.match = 'match' THEN coalesce(dz.external_id, '') ELSE '' END,
+		       array(SELECT v.title FROM artist_videos v WHERE v.artist_id = a.id AND v.kind = 'sxsw' AND NOT v.hidden AND v.title IS NOT NULL ORDER BY v.rank),
+		       coalesce(a.lastfm_match IN ('match', 'not_found'), false)
 		FROM artists a
 		LEFT JOIN artist_ids mb ON mb.artist_id = a.id AND mb.source = 'musicbrainz'
 		LEFT JOIN artist_ids dz ON dz.artist_id = a.id AND dz.source = 'deezer'
@@ -634,7 +697,7 @@ func Run(ctx context.Context, pool *pgxpool.Pool, year int, cfg Config) (Summary
 	}
 	artists, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (artist, error) {
 		var a artist
-		err := row.Scan(&a.id, &a.name, &a.country, &a.hometown, &a.genre, &a.mbPerson, &a.dzPerson, &a.mbid, &a.dzid)
+		err := row.Scan(&a.id, &a.name, &a.country, &a.hometown, &a.genre, &a.mbPerson, &a.dzPerson, &a.mbid, &a.dzid, &a.clips, &a.oneAct)
 		return a, err
 	})
 	if err != nil {
