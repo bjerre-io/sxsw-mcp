@@ -171,7 +171,7 @@ func TestInviteAccount(t *testing.T) {
 	rauthy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case down:
-			http.Error(w, "error code: 502", 502)
+			http.Error(w, "error code: 502", http.StatusBadGateway)
 		case r.URL.Path == "/users/email/ben@example.com":
 			io.WriteString(w, `{"email":"ben@example.com","enabled":true,"email_verified":true,"groups":["sxsw"]}`)
 		default:
