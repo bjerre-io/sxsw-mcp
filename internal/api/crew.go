@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/bjerre-io/sxsw-mcp/internal/auth"
 	"github.com/bjerre-io/sxsw-mcp/internal/mine"
 	"github.com/jackc/pgx/v5"
 )
@@ -45,8 +46,24 @@ func (a *API) newCrew(w http.ResponseWriter, r *http.Request) {
 // DELETE /v1/me/crew: leaves it; sharing stops at once, both ways.
 func (a *API) leaveCrew(w http.ResponseWriter, r *http.Request) { a.change(w, r, mine.Leave) }
 
-// POST /v1/me/crew/invites: a single-use token for a join link; it isn't shown again.
+// POST /v1/me/crew/invites {email}: invites who signs in with that address; without one,
+// a single-use token for a join link, which isn't shown again. Whether anybody has the
+// address isn't told: it isn't known here.
 func (a *API) invite(w http.ResponseWriter, r *http.Request) {
+	var b struct{ Email *string }
+	if r.ContentLength != 0 && !body(w, r, &b) {
+		return
+	}
+	if b.Email != nil {
+		var inv mine.OpenInvite
+		if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
+			inv, err = mine.InviteAddress(ctx, tx, sub, address(r), *b.Email)
+			return err
+		}) {
+			writeOwn(w, http.StatusCreated, inv)
+		}
+		return
+	}
 	var token string
 	var expires time.Time
 	if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
@@ -57,8 +74,72 @@ func (a *API) invite(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// DELETE /v1/me/crew/invites: the crew's unused links stop working.
+// address is the caller's, lower case; empty unless Rauthy has checked it.
+func address(r *http.Request) string {
+	if who := auth.FromContext(r.Context()); who != nil {
+		return who.Address
+	}
+	return ""
+}
+
+// GET /v1/me/crew/invites: the crew's open invites; email null for a join link.
+func (a *API) openInvites(w http.ResponseWriter, r *http.Request) {
+	var out []mine.OpenInvite
+	if a.me(w, r, false, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
+		out, err = mine.OpenInvites(ctx, tx, sub)
+		return err
+	}) {
+		writeOwn(w, http.StatusOK, map[string]any{"invites": out})
+	}
+}
+
+// DELETE /v1/me/crew/invites: all the crew's unused invites stop working.
 func (a *API) withdraw(w http.ResponseWriter, r *http.Request) { a.change(w, r, mine.Withdraw) }
+
+// DELETE /v1/me/crew/invites/{id}: one of them does. 204 also when it is gone.
+func (a *API) withdrawOne(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	a.change(w, r, func(ctx context.Context, tx pgx.Tx, sub string) error { return mine.WithdrawOne(ctx, tx, sub, id) })
+}
+
+// GET /v1/me/invites: the crews that invite the caller's address.
+func (a *API) invitesForMe(w http.ResponseWriter, r *http.Request) {
+	var out []mine.ForMe
+	if a.me(w, r, false, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
+		out, err = mine.InvitesForMe(ctx, tx, sub, address(r))
+		return err
+	}) {
+		writeOwn(w, http.StatusOK, map[string]any{"invites": out})
+	}
+}
+
+// POST /v1/me/invites/{id} {as}: joins. 404 also when the invite is somebody else's; 409
+// for someone in a crew already, and then it stands.
+func (a *API) joinInvited(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var b struct{ As string }
+	if !body(w, r, &b) {
+		return
+	}
+	a.change(w, r, func(ctx context.Context, tx pgx.Tx, sub string) error {
+		return mine.JoinInvited(ctx, tx, sub, address(r), id, b.As)
+	})
+}
+
+// DELETE /v1/me/invites/{id}: no thanks. The crew isn't told why it is gone.
+func (a *API) decline(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	a.change(w, r, func(ctx context.Context, tx pgx.Tx, _ string) error { return mine.Decline(ctx, tx, address(r), id) })
+}
 
 // POST /v1/me/crew/look {token}: who the invite is from, without using it.
 func (a *API) lookInvite(w http.ResponseWriter, r *http.Request) {
@@ -83,7 +164,7 @@ func (a *API) joinCrew(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.change(w, r, func(ctx context.Context, tx pgx.Tx, sub string) error {
-		return mine.Join(ctx, tx, sub, b.Token, b.As)
+		return mine.Join(ctx, tx, sub, address(r), b.Token, b.As)
 	})
 }
 

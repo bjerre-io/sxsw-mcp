@@ -45,7 +45,7 @@ type Crew struct {
 	Name    string    `json:"name"`
 	Created time.Time `json:"created"`
 	Members []Member  `json:"members"` // in the order they joined
-	Invites int       `json:"invites"` // links that can still be used
+	Invites int       `json:"invites"` // that can still be used, for an address too
 }
 
 // Invited is what an invite shows before joining.
@@ -181,12 +181,8 @@ func Invite(ctx context.Context, tx pgx.Tx, sub string) (token string, expires t
 	if err != nil {
 		return "", expires, err
 	}
-	var open int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM crew_invites WHERE crew_id = $1 AND used_at IS NULL AND expires > now()`, id).Scan(&open); err != nil {
+	if err := roomForInvite(ctx, tx, id, ""); err != nil {
 		return "", expires, err
-	}
-	if open >= maxInvites {
-		return "", expires, Conflict("there are " + strconv.Itoa(maxInvites) + " unused invites: withdraw them first")
 	}
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
@@ -198,7 +194,7 @@ func Invite(ctx context.Context, tx pgx.Tx, sub string) (token string, expires t
 	return token, expires, err
 }
 
-// Withdraw makes the crew's unused links stop working.
+// Withdraw makes all the crew's unused invites stop working.
 func Withdraw(ctx context.Context, tx pgx.Tx, sub string) error {
 	id, err := lockMine(ctx, tx, sub)
 	if err != nil {
@@ -233,8 +229,9 @@ func LookInvite(ctx context.Context, tx pgx.Tx, sub, token string) (*Invited, er
 	return v, err
 }
 
-// Join uses an invite: it works once, and only if the person ends up in the crew.
-func Join(ctx context.Context, tx pgx.Tx, sub, token, as string) error {
+// Join uses a link: it works once, and only if the person ends up in the crew. An invite
+// of the same crew for their address (email, see invites.go) is over then too.
+func Join(ctx context.Context, tx pgx.Tx, sub, email, token, as string) error {
 	as, err := checkText("as", as, 60)
 	if err != nil {
 		return err
@@ -258,6 +255,9 @@ func Join(ctx context.Context, tx pgx.Tx, sub, token, as string) error {
 	}
 	if !there || tag.RowsAffected() == 0 {
 		return ErrInvite
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM crew_invites WHERE crew_id = $1 AND email = nullif($2, '')`, crew, email); err != nil {
+		return err
 	}
 	return addMember(ctx, tx, crew, sub, as)
 }

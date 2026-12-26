@@ -36,16 +36,20 @@ type Config struct {
 
 type Claims struct {
 	jwt.RegisteredClaims
-	Typ    string   `json:"typ"`
-	Azp    string   `json:"azp"`
-	Email  string   `json:"email"`
-	Groups []string `json:"groups"`
+	Typ   string `json:"typ"`
+	Azp   string `json:"azp"`
+	Email string `json:"email"`
+	// Checked: Rauthy knows that the address is theirs.
+	Checked bool     `json:"email_verified"`
+	Groups  []string `json:"groups"`
 }
 
 // Who is in the request context once the token passed.
 type Who struct {
-	Subject  string
-	Email    string
+	Subject string
+	Email   string
+	// Address is Email in lower case if Rauthy has checked that it is theirs, else empty.
+	Address  string
 	Client   string
 	CanRead  bool
 	CanWrite bool
@@ -107,7 +111,11 @@ func anyOf(have, want []string) bool {
 // who the token is for, and what their groups let them do.
 func (v *Verifier) who(c *Claims) *Who {
 	write := anyOf(c.Groups, v.cfg.WriteGroups)
-	return &Who{Subject: c.Subject, Email: c.Email, Client: c.Azp, CanRead: write || anyOf(c.Groups, v.cfg.ReadGroups), CanWrite: write}
+	address := ""
+	if c.Checked {
+		address = strings.ToLower(c.Email)
+	}
+	return &Who{Subject: c.Subject, Email: c.Email, Address: address, Client: c.Azp, CanRead: write || anyOf(c.Groups, v.cfg.ReadGroups), CanWrite: write}
 }
 
 // Middleware: 401 with resource_metadata (the SDK's) for a missing or invalid token,

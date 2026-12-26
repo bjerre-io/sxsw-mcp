@@ -43,6 +43,7 @@ import (
 	"github.com/bjerre-io/sxsw-mcp/internal/auth"
 	"github.com/bjerre-io/sxsw-mcp/internal/enrich"
 	"github.com/bjerre-io/sxsw-mcp/internal/lounge"
+	"github.com/bjerre-io/sxsw-mcp/internal/mine"
 	"github.com/bjerre-io/sxsw-mcp/internal/research"
 	"github.com/bjerre-io/sxsw-mcp/internal/sound"
 	"github.com/bjerre-io/sxsw-mcp/internal/store"
@@ -180,6 +181,8 @@ func run(log *slog.Logger) error {
 		}
 	}()
 
+	go forgetAddresses(ctx, db, log)
+
 	tvHTTP := &http.Client{Transport: ecfg.HTTP.Transport} // as the lookups, without their timeout
 	tv := lounge.New(ctx, tvHTTP, log)
 
@@ -200,6 +203,20 @@ func run(log *slog.Logger) error {
 	}
 	log.Info("listening", "addr", srv.Addr, "resource", public, "version", version)
 	return serve(ctx, srv, ln, 10*time.Second)
+}
+
+// forgetAddresses deletes, now and every hour, the addresses of invites that are over.
+func forgetAddresses(ctx context.Context, db *pgxpool.Pool, log *slog.Logger) {
+	for {
+		if _, err := mine.ForgetAddresses(ctx, db); err != nil && ctx.Err() == nil {
+			log.Error("invites: deleting those that are over", "err", err)
+		}
+		select {
+		case <-time.After(time.Hour):
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 // serve answers requests until ctx ends, then lets those under way finish, for grace at most.

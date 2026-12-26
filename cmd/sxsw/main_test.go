@@ -65,6 +65,9 @@ func setupSound(t *testing.T) (*httptest.Server, *pgxpool.Pool, *sound.Service) 
 	return setupCtx(t, context.Background())
 }
 
+// logTo gets what a test's server logs.
+var logTo io.Writer = io.Discard
+
 // setupCtx is setupSound for a server told to stop when ctx ends.
 func setupCtx(t *testing.T, ctx context.Context) (*httptest.Server, *pgxpool.Pool, *sound.Service) {
 	ctx, cancel := context.WithCancel(ctx)
@@ -87,7 +90,7 @@ func setupCtx(t *testing.T, ctx context.Context) (*httptest.Server, *pgxpool.Poo
 		io.WriteString(w, `{"artists": [], "data": [], "relations": [], "recordings": []}`)
 	}))
 	t.Cleanup(nobody.Close)
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	log := slog.New(slog.NewTextHandler(logTo, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	ecfg := enrich.Defaults("test", "", log)
 	ecfg.MusicBrainz, ecfg.Deezer, ecfg.MBInterval = nobody.URL, nobody.URL, 0
 	snd := &sound.Service{DB: pool, Log: log, Ctx: ctx}

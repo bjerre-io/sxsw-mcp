@@ -111,6 +111,7 @@ func TestDevServer(t *testing.T) {
 		away(r.FormValue("who"), 0)
 		exec(w, r, `WITH a AS (DELETE FROM lists WHERE sub LIKE '%-' || $1),
 			c AS (DELETE FROM crews WHERE created_by LIKE '%-' || $1),
+			i AS (DELETE FROM crew_invites WHERE email LIKE '%' || $1 || '@example.com'),
 			t AS (DELETE FROM tvs WHERE sub LIKE '%-' || $1) DELETE FROM ratings WHERE sub LIKE '%-' || $1`, r.FormValue("who"))
 	})
 	control.HandleFunc("POST /away", func(w http.ResponseWriter, r *http.Request) {
@@ -231,7 +232,7 @@ func devIssuer(t *testing.T) *httptest.Server {
 		now := time.Now()
 		sign := func(typ string, exp time.Time) string {
 			c := jwt.MapClaims{"iss": srv.URL + "/", "aud": "sxsw-web", "azp": "sxsw-web", "sub": g.person + "-" + g.who, "typ": typ,
-				"email": g.person + g.who + "@example.com", "name": p.name + " " + g.who, "groups": p.groups, "iat": now.Unix(), "exp": exp.Unix()}
+				"email": g.person + g.who + "@example.com", "email_verified": true, "name": p.name + " " + g.who, "groups": p.groups, "iat": now.Unix(), "exp": exp.Unix()}
 			if g.nonce != "" {
 				c["nonce"] = g.nonce
 			}
