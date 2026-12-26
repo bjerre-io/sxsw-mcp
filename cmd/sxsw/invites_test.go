@@ -5,11 +5,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/bjerre-io/sxsw-mcp/internal/accounts"
 	"github.com/bjerre-io/sxsw-mcp/internal/mine"
 )
 
@@ -157,5 +160,48 @@ func TestInviteAddress(t *testing.T) {
 		t.Fatalf("the errors are not in the log, so this shows nothing: %q", s)
 	} else if strings.Contains(strings.ToLower(s), "@example.com") {
 		t.Errorf("an address in the log: %s", s)
+	}
+}
+
+// TestInviteAccount: with a key for Rauthy only an address that can use the app is invited;
+// while Rauthy doesn't answer, any, and the log has no address.
+func TestInviteAccount(t *testing.T) {
+	var logged bytes.Buffer
+	var down bool
+	rauthy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case down:
+			http.Error(w, "error code: 502", 502)
+		case r.URL.Path == "/users/email/ben@example.com":
+			io.WriteString(w, `{"email":"ben@example.com","enabled":true,"email_verified":true,"groups":["sxsw"]}`)
+		default:
+			w.WriteHeader(404)
+			io.WriteString(w, `{"error":"NotFound","message":"no"}`)
+		}
+	}))
+	defer rauthy.Close()
+	logTo, testAccounts = &logged, &accounts.Service{Issuer: rauthy.URL + "/", Key: "k$s", Groups: []string{"sxsw"}, HTTP: rauthy.Client()}
+	defer func() { logTo, testAccounts = io.Discard, nil }()
+	srv, _ := setup(t)
+	ann := webToken(t, jwt.MapClaims{"sub": "u1", "email": "ann@example.com", "email_verified": true})
+	want := func(code int, to string) {
+		t.Helper()
+		if got, m := send(t, srv, "POST", "/me/crew/invites", ann, j{"email": to}); got != code {
+			t.Fatalf("invite %s: %d %v, want %d", to, got, m, code)
+		}
+	}
+	if code, _ := send(t, srv, "POST", "/me/crew", ann, j{"name": "Us", "as": "Ann"}); code != 204 {
+		t.Fatal(code)
+	}
+	want(201, " Ben@Example.com")
+	want(409, "stranger@example.com")
+	want(400, "nonsense")
+	if code, _ := send(t, srv, "POST", "/me/crew/invites", ann, nil); code != 201 {
+		t.Errorf("a join link: %d", code)
+	}
+	down = true
+	want(201, "stranger@example.com")
+	if s := logged.String(); !strings.Contains(s, "answered 502") || strings.Contains(s, "@example.com") {
+		t.Errorf("log: %s", s)
 	}
 }

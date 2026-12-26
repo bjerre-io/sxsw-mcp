@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
+	"github.com/bjerre-io/sxsw-mcp/internal/accounts"
 	"github.com/bjerre-io/sxsw-mcp/internal/auth"
 	"github.com/bjerre-io/sxsw-mcp/internal/mine"
 	"github.com/jackc/pgx/v5"
@@ -47,14 +49,17 @@ func (a *API) newCrew(w http.ResponseWriter, r *http.Request) {
 func (a *API) leaveCrew(w http.ResponseWriter, r *http.Request) { a.change(w, r, mine.Leave) }
 
 // POST /v1/me/crew/invites {email}: invites who signs in with that address; without one,
-// a single-use token for a join link, which isn't shown again. Whether anybody has the
-// address isn't told: it isn't known here.
+// a single-use token for a join link, which isn't shown again. 409 when nobody who can use
+// the app has the address, if Rauthy can be asked and answers.
 func (a *API) invite(w http.ResponseWriter, r *http.Request) {
 	var b struct{ Email *string }
 	if r.ContentLength != 0 && !body(w, r, &b) {
 		return
 	}
 	if b.Email != nil {
+		if !a.canInvite(w, r, *b.Email) {
+			return
+		}
 		var inv mine.OpenInvite
 		if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
 			inv, err = mine.InviteAddress(ctx, tx, sub, address(r), *b.Email)
@@ -72,6 +77,31 @@ func (a *API) invite(w http.ResponseWriter, r *http.Request) {
 	}) {
 		writeOwn(w, http.StatusCreated, map[string]any{"token": token, "expires": expires})
 	}
+}
+
+// canInvite asks Rauthy about the address, and answers the request when it can't be
+// invited. A Rauthy that doesn't answer is no reason to refuse.
+func (a *API) canInvite(w http.ResponseWriter, r *http.Request, email string) bool {
+	sub, ok := subject(w, r)
+	if !ok || a.Accounts == nil {
+		return ok
+	}
+	to, err := mine.Address(email)
+	if err != nil {
+		return true // refused for that by InviteAddress
+	}
+	can, err := a.Accounts.CanUse(r.Context(), sub, to)
+	switch {
+	case errors.Is(err, accounts.ErrTries):
+		writeErr(w, http.StatusTooManyRequests, "too_many", err.Error())
+		return false
+	case err != nil:
+		a.Log.Warn("invites: whether there is an account isn't known", "err", err)
+	case !can:
+		writeErr(w, http.StatusConflict, "no_account", "Nobody with that address can use this app yet. They need an account first, or have one with another address: then send a join link.")
+		return false
+	}
+	return true
 }
 
 // address is the caller's, lower case; empty unless Rauthy has checked it.

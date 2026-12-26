@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/bjerre-io/sxsw-mcp/internal/accounts"
 	"github.com/bjerre-io/sxsw-mcp/internal/items"
 	"github.com/bjerre-io/sxsw-mcp/internal/lounge"
 	"github.com/bjerre-io/sxsw-mcp/internal/parties"
@@ -34,6 +35,8 @@ type API struct {
 	DB  *pgxpool.Pool
 	Log *slog.Logger
 	TV  *lounge.Service
+	// Accounts says whether an address can be invited; nil: that isn't known, and it can.
+	Accounts *accounts.Service
 }
 
 // Handler serves the /v1 routes; mount it under the prefix with the token check in

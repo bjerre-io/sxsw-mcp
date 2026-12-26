@@ -14,6 +14,7 @@
 //	ENRICH_USER_AGENT               (sent to MusicBrainz and Deezer; default sxsw/<version>)
 //	ENRICH_NETWORK                  (tcp4: reach MusicBrainz, Deezer and YouTube over IPv4 only)
 //	YOUTUBE_API_KEY                 (YouTube Data API v3; unset: no YouTube links)
+//	RAUTHY_API_KEY                  (Users: read; unset: any address can be invited)
 //	YOUTUBE_EVERY   24h             (the YouTube step's schedule; it carries on where the quota stopped it)
 //	YOUTUBE_DAILY_UNITS 9000        (stop for the day at this many quota units; Google gives 10,000)
 //	YOUTUBE_SXSW_PLAYLISTS          (the festival's showcase playlists: 2027=PL…,2026=PL…)
@@ -39,6 +40,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bjerre-io/sxsw-mcp/internal/accounts"
 	"github.com/bjerre-io/sxsw-mcp/internal/api"
 	"github.com/bjerre-io/sxsw-mcp/internal/auth"
 	"github.com/bjerre-io/sxsw-mcp/internal/enrich"
@@ -186,11 +188,17 @@ func run(log *slog.Logger) error {
 	tvHTTP := &http.Client{Transport: ecfg.HTTP.Transport} // as the lookups, without their timeout
 	tv := lounge.New(ctx, tvHTTP, log)
 
+	var who *accounts.Service
+	if key := os.Getenv("RAUTHY_API_KEY"); key != "" {
+		who = &accounts.Service{Issuer: issuer, Key: key, HTTP: &http.Client{},
+			Groups: append(list(env("READ_GROUPS", "sxsw")), list(env("WRITE_GROUPS", "sxsw-write"))...)}
+	}
+
 	mux, err := newMux(ctx, log, db, config{
 		public: public, issuer: issuer, jwksURL: env("JWKS_URL", strings.TrimSuffix(issuer, "/")+"/oidc/certs"),
 		readGroups: list(env("READ_GROUPS", "sxsw")), writeGroups: list(env("WRITE_GROUPS", "sxsw-write")),
 		apiPrefix: os.Getenv("API_PREFIX"), apiAudience: env("API_AUDIENCE", "sxsw-web"),
-		enrich: bg, sound: snd, tv: tv, read: read,
+		enrich: bg, sound: snd, tv: tv, read: read, accounts: who,
 	}, nil)
 	if err != nil {
 		return err
@@ -268,7 +276,8 @@ type config struct {
 	enrich                  *enrich.Background
 	sound                   *sound.Service
 	tv                      *lounge.Service
-	read                    *pgxpool.Pool // the query tool's login
+	read                    *pgxpool.Pool     // the query tool's login
+	accounts                *accounts.Service // nil without a key for Rauthy
 }
 
 // soundSocket starts the sound routes on a Unix socket (SOUND_SOCKET), with the uids
@@ -364,7 +373,7 @@ func newMux(ctx context.Context, log *slog.Logger, db *pgxpool.Pool, cfg config,
 		if err != nil {
 			return nil, err
 		}
-		a := &api.API{DB: db, Log: log, TV: cfg.tv}
+		a := &api.API{DB: db, Log: log, TV: cfg.tv, Accounts: cfg.accounts}
 		mux.Handle(p+"/", apiVerifier.JSONMiddleware(http.StripPrefix(p, a.Handler())))
 		// The sxsw-sound worker's routes, for running it off apps-1 (on apps-1 it uses
 		// SOUND_SOCKET): the write group, todo included.

@@ -237,6 +237,13 @@ groups are enough. Tables: `lists`, `list_items`, `list_positions`, `ratings`, `
   are gone for them, their unused invites stop working; the last one ends the crew.
 - `POST /v1/me/crew/invites`: 201 `{token, expires}`, single use, 7 days; only its hash is
   kept, so it is shown once. `DELETE` withdraws the crew's unused ones.
+  With `{email}` the invite is for whoever signs in with that address, checked by Rauthy: 201
+  `{id, email, expires}`, no token. With `RAUTHY_API_KEY` (a Rauthy API key, Users: read)
+  409 `no_account` when nobody who can use the app has it, and 429 after 20 addresses in
+  a day; without the key, or when Rauthy doesn't answer, any address is taken.
+  `GET /v1/me/crew/invites` lists the open ones, `DELETE .../{id}` withdraws one.
+- `GET /v1/me/invites`: those for the person's own address. `POST /v1/me/invites/{id}`
+  `{as}` joins, `DELETE` declines.
 - `POST /v1/me/crew/look` `{token}`: `crew`, `from`, `members`, `expires`, without using
   it. `POST /v1/me/crew/join` `{token, as}`: joins (204). Both 404 when the token was
   used, has expired or never existed. Tokens go in bodies only, so that no log has them.

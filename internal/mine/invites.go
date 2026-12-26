@@ -30,8 +30,8 @@ type ForMe struct {
 	Invited
 }
 
-// address checks what was typed. It says nothing about whether anybody has it.
-func address(s string) (string, error) {
+// Address checks what was typed. It says nothing about whether anybody has it.
+func Address(s string) (string, error) {
 	s = strings.ToLower(strings.TrimSpace(s))
 	a, err := mail.ParseAddress(s)
 	if err != nil || a.Address != s || len(s) > 254 || !strings.Contains(s[strings.LastIndex(s, "@")+1:], ".") {
@@ -57,7 +57,7 @@ func roomForInvite(ctx context.Context, tx pgx.Tx, crew int64, but string) error
 // InviteAddress invites who signs in with the address. Again for the same one: its time
 // starts anew.
 func InviteAddress(ctx context.Context, tx pgx.Tx, sub, own, to string) (inv OpenInvite, err error) {
-	if to, err = address(to); err != nil {
+	if to, err = Address(to); err != nil {
 		return inv, err
 	}
 	if to == own {

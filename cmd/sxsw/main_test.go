@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bjerre-io/sxsw-mcp/internal/accounts"
 	"github.com/bjerre-io/sxsw-mcp/internal/enrich"
 	"github.com/bjerre-io/sxsw-mcp/internal/fixtures"
 	"github.com/bjerre-io/sxsw-mcp/internal/pgtest"
@@ -68,6 +69,9 @@ func setupSound(t *testing.T) (*httptest.Server, *pgxpool.Pool, *sound.Service) 
 // logTo gets what a test's server logs.
 var logTo io.Writer = io.Discard
 
+// testAccounts is what a test's server asks about accounts.
+var testAccounts *accounts.Service
+
 // setupCtx is setupSound for a server told to stop when ctx ends.
 func setupCtx(t *testing.T, ctx context.Context) (*httptest.Server, *pgxpool.Pool, *sound.Service) {
 	ctx, cancel := context.WithCancel(ctx)
@@ -97,7 +101,7 @@ func setupCtx(t *testing.T, ctx context.Context) (*httptest.Server, *pgxpool.Poo
 	mux, err := newMux(ctx, log, pool, config{
 		public: public, issuer: issuer, readGroups: []string{"sxsw"}, writeGroups: []string{"sxsw-write"},
 		apiPrefix: "/sxsw/api", apiAudience: "sxsw-web",
-		enrich: &enrich.Background{Pool: pool, Cfg: ecfg}, sound: snd, tv: testTV(t, ctx, log), read: read,
+		enrich: &enrich.Background{Pool: pool, Cfg: ecfg}, sound: snd, tv: testTV(t, ctx, log), read: read, accounts: testAccounts,
 	}, keys)
 	if err != nil {
 		t.Fatal(err)
