@@ -27,12 +27,20 @@ func (a *API) me(w http.ResponseWriter, r *http.Request, write bool, f func(ctx 
 	}
 	ctx := r.Context()
 	run := func(tx pgx.Tx) error { return f(ctx, tx, sub) }
-	var err error
 	if write {
-		err = store.WriteTx(ctx, a.DB, statementTimeout, run)
-	} else {
-		err = a.readTx(ctx, run)
+		return a.answer(w, r, store.WriteTx(ctx, a.DB, statementTimeout, run))
 	}
+	return a.answer(w, r, a.readTx(ctx, run))
+}
+
+// mine runs f, which changes what is the signed-in person's or their crew's, as me does.
+func (a *API) mine(w http.ResponseWriter, r *http.Request, f func(ctx context.Context, db store.DB, sub string) error) (ok bool) {
+	sub, ok := subject(w, r)
+	return ok && a.answer(w, r, f(r.Context(), store.DB{Pool: a.DB, Limit: statementTimeout}, sub))
+}
+
+// answer turns an error into an answer; true when there is none.
+func (a *API) answer(w http.ResponseWriter, r *http.Request, err error) bool {
 	var invalid items.Invalid
 	var conflict mine.Conflict
 	var forbidden mine.Forbidden
@@ -43,6 +51,9 @@ func (a *API) me(w http.ResponseWriter, r *http.Request, write bool, f func(ctx 
 		writeErr(w, http.StatusBadRequest, "invalid_request", invalid.Error())
 	case errors.As(err, &conflict):
 		writeErr(w, http.StatusConflict, "conflict", conflict.Error())
+	case errors.Is(err, store.ErrBusy):
+		a.Log.Warn("busy", "path", r.URL.Path, "err", err)
+		writeErr(w, http.StatusConflict, "conflict", store.ErrBusy.Error()+": try again")
 	case errors.As(err, &forbidden):
 		writeErr(w, http.StatusForbidden, "forbidden", forbidden.Error())
 	case errors.Is(err, mine.ErrInvite):
@@ -67,12 +78,11 @@ func body(w http.ResponseWriter, r *http.Request, v any) bool {
 // come to match a list's filter is taken in first (mine.Fill), here and when one is read.
 func (a *API) myLists(w http.ResponseWriter, r *http.Request) {
 	var out []mine.List
-	if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
-		if err := mine.Fill(ctx, tx, sub, 0); err != nil {
+	if a.mine(w, r, func(ctx context.Context, db store.DB, sub string) (err error) {
+		if err := mine.Fill(ctx, db, sub, 0); err != nil {
 			return err
 		}
-		out, err = mine.Lists(ctx, tx, sub)
-		return err
+		return db.Read(ctx, func(tx pgx.Tx) (err error) { out, err = mine.Lists(ctx, tx, sub); return err })
 	}) {
 		writeOwn(w, http.StatusOK, map[string]any{"lists": out})
 	}
@@ -91,14 +101,14 @@ func (a *API) newList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var id int64
-	if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
+	if a.mine(w, r, func(ctx context.Context, db store.DB, sub string) (err error) {
 		if b.Year < 2000 || b.Year > 2100 {
 			return items.Invalid("year: want a festival year such as 2027")
 		}
 		if err := b.Filter.Check(b.Mode); err != nil {
 			return err
 		}
-		id, err = mine.Create(ctx, tx, sub, b.Year, b.Mode, b.Name, b.Filter)
+		id, err = mine.Create(ctx, db, sub, b.Year, b.Mode, b.Name, b.Filter)
 		return err
 	}) {
 		writeOwn(w, http.StatusCreated, map[string]any{"id": id})
@@ -112,12 +122,11 @@ func (a *API) myList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out *mine.Full
-	if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
-		if err := mine.Fill(ctx, tx, sub, id); err != nil {
+	if a.mine(w, r, func(ctx context.Context, db store.DB, sub string) (err error) {
+		if err := mine.Fill(ctx, db, sub, id); err != nil {
 			return err
 		}
-		out, err = mine.Get(ctx, tx, sub, id)
-		return err
+		return db.Read(ctx, func(tx pgx.Tx) (err error) { out, err = mine.Get(ctx, tx, sub, id); return err })
 	}) {
 		writeOwn(w, http.StatusOK, out)
 	}
@@ -134,8 +143,8 @@ func (a *API) changeList(w http.ResponseWriter, r *http.Request) {
 	if !body(w, r, &c) {
 		return
 	}
-	if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) error {
-		return mine.Update(ctx, tx, sub, id, c)
+	if a.mine(w, r, func(ctx context.Context, db store.DB, sub string) error {
+		return mine.Update(ctx, db, sub, id, c)
 	}) {
 		w.WriteHeader(http.StatusNoContent)
 	}
@@ -147,8 +156,8 @@ func (a *API) deleteList(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) error {
-		return mine.Delete(ctx, tx, sub, id)
+	if a.mine(w, r, func(ctx context.Context, db store.DB, sub string) error {
+		return mine.Delete(ctx, db, sub, id)
 	}) {
 		w.WriteHeader(http.StatusNoContent)
 	}
@@ -176,13 +185,12 @@ func (a *API) rate(w http.ResponseWriter, r *http.Request) {
 		*items.Rating
 		Crew *mine.Look `json:"crew"`
 	}
-	if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
+	if a.mine(w, r, func(ctx context.Context, db store.DB, sub string) (err error) {
 		kind := r.PathValue("kind")
-		if out.Rating, err = mine.Rate(ctx, tx, sub, kind, id, b.Triage, b.Stars, b.Note, b.Shared); err != nil {
+		if out.Rating, err = mine.Rate(ctx, db, sub, kind, id, b.Triage, b.Stars, b.Note, b.Shared); err != nil {
 			return err
 		}
-		out.Crew, err = mine.CrewLook(ctx, tx, sub, kind, id)
-		return err
+		return db.Read(ctx, func(tx pgx.Tx) (err error) { out.Crew, err = mine.CrewLook(ctx, tx, sub, kind, id); return err })
 	}) {
 		writeOwn(w, http.StatusOK, out)
 	}
@@ -194,8 +202,8 @@ func (a *API) unrate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) error {
-		return mine.Clear(ctx, tx, sub, r.PathValue("kind"), id)
+	if a.mine(w, r, func(ctx context.Context, db store.DB, sub string) error {
+		return mine.Clear(ctx, db, sub, r.PathValue("kind"), id)
 	}) {
 		w.WriteHeader(http.StatusNoContent)
 	}

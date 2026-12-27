@@ -7,6 +7,7 @@ package mine
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bjerre-io/sxsw-mcp/internal/items"
+	"github.com/bjerre-io/sxsw-mcp/internal/store"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -166,66 +168,77 @@ func (s stored) missing(ctx context.Context, tx pgx.Tx, year int, mode string, h
 
 // Fill takes into the lists the person can open what has come to match their filter,
 // at the end; id is one of them, or 0 for all. It is no change of a list: what was used
-// last stays so.
-func Fill(ctx context.Context, tx pgx.Tx, sub string, id int64) error {
-	rows, err := tx.Query(ctx, `SELECT id FROM lists l WHERE `+open+` AND ($2 = 0 OR id = $2) AND NOT filter @> '{"fixed": true}'`, sub, id)
-	if err != nil {
+// last stays so. Of two phones that find the same, one takes it in. A list that others are
+// changing all the time is left for the next time: it can be read all the same.
+func Fill(ctx context.Context, db store.DB, sub string, id int64) error {
+	if id != 0 {
+		err := db.Change(ctx, func(tx pgx.Tx) ([]store.Stmt, error) {
+			ss, err := fills(ctx, tx, sub, id)
+			return slices.Concat(ss...), err
+		})
+		if errors.Is(err, store.ErrBusy) {
+			err = nil
+		}
 		return err
 	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
+	var each [][]store.Stmt
+	if err := db.Read(ctx, func(tx pgx.Tx) (err error) { each, err = fills(ctx, tx, sub, 0); return err }); err != nil {
 		return err
 	}
-	for _, list := range ids {
-		// Looked at without a lock first: there is seldom anything.
-		if some, _, err := arrivals(ctx, tx, list, ""); err != nil {
+	for _, ss := range each {
+		if err := db.Batch(ctx, ss...); err != nil && !errors.Is(err, store.ErrLost) {
 			return err
-		} else if len(some) == 0 {
-			continue
-		}
-		// Then again with it, so that two phones don't both take them in. Of several lists
-		// one that somebody is changing is left for the next time: waiting for a second
-		// lock while holding one could be for good.
-		lock := "FOR UPDATE"
-		if id == 0 {
-			lock += " SKIP LOCKED"
-		}
-		some, ok, err := arrivals(ctx, tx, list, lock)
-		if err != nil {
-			return err
-		}
-		if ok && len(some) > 0 {
-			if err := appendItems(ctx, tx, list, some, true); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
 }
 
-// arrivals: the ids that Fill takes into a list; ok is false when it is gone, or locked
-// and to be skipped.
-func arrivals(ctx context.Context, tx pgx.Tx, list int64, lock string) (ids []int64, ok bool, err error) {
-	var year int
-	var mode string
-	var s stored
-	err = tx.QueryRow(ctx, `SELECT year, mode, filter FROM lists WHERE id = $1 `+lock, list).Scan(&year, &mode, &s)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, nil
-	}
+// fills returns what Fill writes, for each list that something comes into.
+func fills(ctx context.Context, tx pgx.Tx, sub string, id int64) ([][]store.Stmt, error) {
+	rows, err := tx.Query(ctx, `SELECT id, version, year, mode, filter FROM lists l
+		WHERE `+open+` AND ($2 = 0 OR id = $2) AND NOT filter @> '{"fixed": true}'`, sub, id)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	have, _, err := itemsOf(ctx, tx, list)
+	type list struct {
+		ID      int64
+		Version int
+		Year    int
+		Mode    string
+		Filter  stored
+	}
+	lists, err := pgx.CollectRows(rows, pgx.RowToStructByPos[list])
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	some, err := s.missing(ctx, tx, year, mode, have)
-	for _, it := range some {
-		ids = append(ids, it.ID)
+	var out [][]store.Stmt
+	for _, l := range lists {
+		have, _, err := itemsOf(ctx, tx, l.ID)
+		if err != nil {
+			return nil, err
+		}
+		some, err := l.Filter.missing(ctx, tx, l.Year, l.Mode, have)
+		if err != nil {
+			return nil, err
+		}
+		if len(some) == 0 {
+			continue
+		}
+		ids := make([]int64, len(some))
+		for i, it := range some {
+			ids[i] = it.ID
+		}
+		out = append(out, []store.Stmt{listAt(l.ID, l.Version), appendItems(l.ID, ids, true)})
 	}
-	return ids, true, err
+	return out, nil
 }
+
+// listAt starts every batch that changes a list: it is as it was read, and no longer.
+func listAt(id int64, version int) store.Stmt {
+	return store.Stmt{SQL: `UPDATE lists SET version = version + 1 WHERE id = $1 AND version = $2`, Args: []any{id, version}, Must: true}
+}
+
+func stmt(sql string, args ...any) store.Stmt { return store.Stmt{SQL: sql, Args: args} }
 
 // itemsOf returns the ids of a list's items in order, and which of them came in by themselves.
 func itemsOf(ctx context.Context, tx pgx.Tx, list int64) (ids, arrived []int64, err error) {
@@ -247,34 +260,86 @@ func itemsOf(ctx context.Context, tx pgx.Tx, list int64) (ids, arrived []int64, 
 
 // Create saves the items that match a filter (checked) as a new list, in their default
 // order. Without a name the list is named after the filter.
-func Create(ctx context.Context, tx pgx.Tx, sub string, year int, mode, name string, f items.Filter) (int64, error) {
-	matches, err := items.Match(ctx, tx, sub, year, mode, f)
-	if err != nil {
+func Create(ctx context.Context, db store.DB, sub string, year int, mode, name string, f items.Filter) (id int64, err error) {
+	ref := rand.Text()
+	if err := db.Change(ctx, func(tx pgx.Tx) ([]store.Stmt, error) {
+		matches, err := items.Match(ctx, tx, sub, year, mode, f)
+		if err != nil {
+			return nil, err
+		}
+		if len(matches) == 0 {
+			return nil, items.Invalid("nothing matches this filter")
+		}
+		name := strings.TrimSpace(name)
+		if name == "" {
+			name = items.Name(year, mode, f)
+		}
+		if err := checkName(name); err != nil {
+			return nil, err
+		}
+		ids := make([]int64, len(matches))
+		for i, it := range matches {
+			ids[i] = it.ID
+		}
+		return insert(ref, sub, year, mode, name, nil, stored{Filter: f}, ids), nil
+	}); err != nil {
 		return 0, err
 	}
-	if len(matches) == 0 {
-		return 0, items.Invalid("nothing matches this filter")
-	}
-	if name = strings.TrimSpace(name); name == "" {
-		name = items.Name(year, mode, f)
-	}
-	if err := checkName(name); err != nil {
-		return 0, err
-	}
-	ids := make([]int64, len(matches))
-	for i, it := range matches {
-		ids[i] = it.ID
-	}
-	return insert(ctx, tx, sub, year, mode, name, stored{Filter: f}, ids)
+	err = db.Read(ctx, func(tx pgx.Tx) error { return tx.QueryRow(ctx, `SELECT id FROM lists WHERE ref = $1`, ref).Scan(&id) })
+	return id, err
 }
 
-func insert(ctx context.Context, tx pgx.Tx, sub string, year int, mode, name string, s stored, ids []int64) (int64, error) {
-	var id int64
-	if err := tx.QueryRow(ctx, `INSERT INTO lists (sub, year, mode, name, filter) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-		sub, year, mode, name, s).Scan(&id); err != nil {
+// insert makes a list with its items. madeFor: see makeFor.
+func insert(ref, sub string, year int, mode, name string, madeFor *string, s stored, ids []int64) []store.Stmt {
+	return []store.Stmt{
+		stmt(`INSERT INTO lists (sub, year, mode, name, filter, made_for, ref) VALUES ($1, $2, $3, $4, $5, $6, $7)`, sub, year, mode, name, s, madeFor, ref),
+		stmt(`INSERT INTO list_items (list_id, item_id, rank)
+			SELECT l.id, x, n FROM lists l, unnest($2::bigint[]) WITH ORDINALITY t (x, n) WHERE l.ref = $1`, ref, ids),
+	}
+}
+
+// makeFor makes the one list the person has for something, or gives the one there is
+// exactly these items: those it has keep their order, the others follow, and everyone
+// starts again at the first. f reads what it is to be. Two taps make one list: whoever
+// comes second finds it.
+func makeFor(ctx context.Context, db store.DB, sub, what string, f func(pgx.Tx) (year int, mode, name string, s stored, ids []int64, err error)) (id int64, err error) {
+	if err := db.Change(ctx, func(tx pgx.Tx) ([]store.Stmt, error) {
+		var version int
+		there := tx.QueryRow(ctx, `SELECT id, version FROM lists WHERE sub = $1 AND made_for = $2`, sub, what).Scan(&id, &version)
+		if there != nil && !errors.Is(there, pgx.ErrNoRows) {
+			return nil, there
+		}
+		year, mode, name, s, ids, err := f(tx)
+		if err != nil {
+			return nil, err
+		}
+		if there != nil {
+			return insert(rand.Text(), sub, year, mode, name, &what, s, ids), nil
+		}
+		had, _, err := itemsOf(ctx, tx, id)
+		if err != nil {
+			return nil, err
+		}
+		now := slices.DeleteFunc(had, func(x int64) bool { return !slices.Contains(ids, x) })
+		for _, x := range ids {
+			if !slices.Contains(now, x) {
+				now = append(now, x)
+			}
+		}
+		return []store.Stmt{
+			listAt(id, version),
+			stmt(`DELETE FROM list_items WHERE list_id = $1`, id),
+			stmt(`DELETE FROM list_positions WHERE list_id = $1`, id),
+			stmt(`UPDATE lists SET filter = filter - 'removed', updated = now() WHERE id = $1`, id),
+			appendItems(id, now, false),
+		}, nil
+	}); err != nil {
 		return 0, err
 	}
-	return id, appendItems(ctx, tx, id, ids, false)
+	err = db.Read(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT id FROM lists WHERE sub = $1 AND made_for = $2`, sub, what).Scan(&id)
+	})
+	return id, err
 }
 
 func checkName(name string) error {
@@ -285,11 +350,10 @@ func checkName(name string) error {
 }
 
 // appendItems puts items at the end of a list; arrived: they come in by themselves.
-func appendItems(ctx context.Context, tx pgx.Tx, list int64, ids []int64, arrived bool) error {
-	_, err := tx.Exec(ctx, `INSERT INTO list_items (list_id, item_id, rank, arrived)
+func appendItems(list int64, ids []int64, arrived bool) store.Stmt {
+	return stmt(`INSERT INTO list_items (list_id, item_id, rank, arrived)
 		SELECT $1, x, n + (SELECT coalesce(max(rank), 0) FROM list_items WHERE list_id = $1), $3
 		FROM unnest($2::bigint[]) WITH ORDINALITY t (x, n)`, list, ids, arrived)
-	return err
 }
 
 // Change to a list. What is there is applied in this order: Remove, Add (at the end),
@@ -305,60 +369,64 @@ type Change struct {
 	Shared   *bool   `json:"shared"` // with the owner's crew; the owner only
 }
 
-// Update applies a change to a list the person can open.
-func Update(ctx context.Context, tx pgx.Tx, sub string, id int64, c Change) error {
+// Update applies a change to a list the person can open. Changes from two devices or
+// people follow each other: the second is applied to what the first has made of it.
+func Update(ctx context.Context, db store.DB, sub string, id int64, c Change) error {
 	if c.Name == nil && c.Remove == nil && c.Add == nil && c.Order == nil && c.Position == nil && c.Shared == nil {
 		return items.Invalid("want name, order, remove, add, position or shared")
 	}
-	var year int
+	return db.Change(ctx, func(tx pgx.Tx) ([]store.Stmt, error) { return update(ctx, tx, sub, id, c) })
+}
+
+func update(ctx context.Context, tx pgx.Tx, sub string, id int64, c Change) ([]store.Stmt, error) {
+	// The crew's version too, so that a list can't stay shared by someone who is just
+	// leaving. The crew before the list, as in Leave, or the two could wait for each other.
+	var crew membership
+	var noCrew error
+	if c.Shared != nil && *c.Shared {
+		if crew, noCrew = myCrew(ctx, tx, sub); noCrew != nil && !errors.As(noCrew, new(Conflict)) {
+			return nil, noCrew
+		}
+	}
+	var version, year int
 	var mode string
 	var s stored
 	var own bool
-	// The crew before the list, as in Leave, or the two could wait for each other. Locked,
-	// so that a list can't stay shared by someone who is just leaving.
-	var crew *int64
-	var noCrew error
-	if c.Shared != nil && *c.Shared {
-		id, err := lockMine(ctx, tx, sub)
-		if noCrew = err; err != nil && !errors.As(err, new(Conflict)) {
-			return err
-		}
-		crew = &id
-	}
-	// The lock makes changes from two devices or people follow each other.
-	err := tx.QueryRow(ctx, `SELECT year, mode, filter, sub = $1 FROM lists l WHERE id = $2 AND `+open+` FOR UPDATE`, sub, id).
-		Scan(&year, &mode, &s, &own)
+	err := tx.QueryRow(ctx, `SELECT version, year, mode, filter, sub = $1 FROM lists l WHERE id = $2 AND `+open, sub, id).
+		Scan(&version, &year, &mode, &s, &own)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
+		return nil, ErrNotFound
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	before, arrived, err := itemsOf(ctx, tx, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	now := slices.Clone(before)
+	var checks, ss []store.Stmt
 
 	if c.Shared != nil {
 		if !own {
-			return Forbidden("only its owner can share a list or stop sharing it")
+			return nil, Forbidden("only its owner can share a list or stop sharing it")
 		}
 		if noCrew != nil {
-			return noCrew
+			return nil, noCrew
 		}
-		if _, err := tx.Exec(ctx, `UPDATE lists SET crew_id = $2 WHERE id = $1`, id, crew); err != nil {
-			return err
+		var with *int64
+		if *c.Shared {
+			with = &crew.id
+			checks = append(checks, crew.at())
 		}
+		ss = append(ss, stmt(`UPDATE lists SET crew_id = $2 WHERE id = $1`, id, with))
 	}
 	if c.Name != nil {
 		name := strings.TrimSpace(*c.Name)
 		if err := checkName(name); err != nil {
-			return err
+			return nil, err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE lists SET name = $2 WHERE id = $1`, id, name); err != nil {
-			return err
-		}
+		ss = append(ss, stmt(`UPDATE lists SET name = $2 WHERE id = $1`, id, name))
 	}
 	if len(c.Remove) > 0 {
 		gone := func(x int64) bool { return slices.Contains(c.Remove, x) }
@@ -368,18 +436,16 @@ func Update(ctx context.Context, tx pgx.Tx, sub string, id int64, c Change) erro
 			}
 		}
 		now = slices.DeleteFunc(now, gone)
-		if err := movePositions(ctx, tx, id, before, now); err != nil {
-			return err
-		}
+		ss = append(ss, movePositions(id, before, now)...)
 	}
 	if len(c.Add) > 0 {
 		known, err := items.Known(ctx, tx, year, mode, c.Add)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, x := range c.Add {
 			if !known[x] {
-				return items.Invalid("add: not an item of this list's mode and year")
+				return nil, items.Invalid("add: not an item of this list's mode and year")
 			}
 			if !slices.Contains(now, x) {
 				now = append(now, x)
@@ -398,57 +464,55 @@ func Update(ctx context.Context, tx pgx.Tx, sub string, id int64, c Change) erro
 		slices.Sort(a)
 		slices.Sort(b)
 		if !slices.Equal(a, b) {
-			return Conflict("order: want every item of the list once; it may have changed on another device")
+			return nil, Conflict("order: want every item of the list once; it may have changed on another device")
 		}
 		now = order
 	}
 	if !slices.Equal(before, now) {
-		if _, err := tx.Exec(ctx, `DELETE FROM list_items WHERE list_id = $1 AND item_id <> ALL ($2::bigint[])`, id, now); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO list_items (list_id, item_id, rank)
-			SELECT $1, x, n FROM unnest($2::bigint[]) WITH ORDINALITY t (x, n)
-			ON CONFLICT (list_id, item_id) DO UPDATE SET rank = excluded.rank`, id, now); err != nil {
-			return err
-		}
+		ss = append(ss, stmt(`DELETE FROM list_items WHERE list_id = $1 AND item_id <> ALL ($2::bigint[])`, id, now),
+			stmt(`INSERT INTO list_items (list_id, item_id, rank)
+				SELECT $1, x, n FROM unnest($2::bigint[]) WITH ORDINALITY t (x, n)
+				ON CONFLICT (list_id, item_id) DO UPDATE SET rank = excluded.rank`, id, now))
 	}
 	if c.Name != nil || !slices.Equal(before, now) {
-		if _, err := tx.Exec(ctx, `UPDATE lists SET filter = $2, updated = now() WHERE id = $1`, id, s); err != nil {
-			return err
-		}
+		ss = append(ss, stmt(`UPDATE lists SET filter = $2, updated = now() WHERE id = $1`, id, s))
+	}
+	if len(ss) > 0 {
+		ss = slices.Concat(checks, []store.Stmt{listAt(id, version)}, ss)
 	}
 	if c.Position != nil {
 		if !slices.Contains(now, *c.Position) {
-			return Conflict("position: not an item of the list")
+			return nil, Conflict("position: not an item of the list")
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO list_positions (list_id, sub, item_id) VALUES ($1, $2, $3)
-			ON CONFLICT (list_id, sub) DO UPDATE SET item_id = excluded.item_id, updated = now()`, id, sub, *c.Position); err != nil {
-			return err
-		}
+		// A place alone doesn't change the list, only looks that the item is in it.
+		ss = append(ss, store.Stmt{SQL: `INSERT INTO list_positions (list_id, sub, item_id)
+			SELECT list_id, $2, item_id FROM list_items WHERE list_id = $1 AND item_id = $3
+			ON CONFLICT (list_id, sub) DO UPDATE SET item_id = excluded.item_id, updated = now()`, Args: []any{id, sub, *c.Position}, Must: true})
 	}
-	return nil
+	return ss, nil
 }
 
 // Delete removes one of the person's own lists with its items and places. Ratings belong
 // to the items, not to a list, and stay.
-func Delete(ctx context.Context, tx pgx.Tx, sub string, id int64) error {
-	tag, err := tx.Exec(ctx, `DELETE FROM lists WHERE id = $1 AND sub = $2`, id, sub)
-	if err != nil || tag.RowsAffected() > 0 {
-		return err
-	}
-	var shared bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM lists l WHERE id = $2 AND `+open+`)`, sub, id).Scan(&shared); err != nil {
-		return err
-	}
-	if shared {
-		return Forbidden("only its owner can delete a list")
-	}
-	return ErrNotFound
+func Delete(ctx context.Context, db store.DB, sub string, id int64) error {
+	return db.Change(ctx, func(tx pgx.Tx) ([]store.Stmt, error) {
+		var own bool
+		err := tx.QueryRow(ctx, `SELECT sub = $1 FROM lists l WHERE id = $2 AND `+open, sub, id).Scan(&own)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return nil, ErrNotFound
+		case err != nil:
+			return nil, err
+		case !own:
+			return nil, Forbidden("only its owner can delete a list")
+		}
+		return []store.Stmt{stmt(`DELETE FROM lists WHERE id = $1 AND sub = $2`, id, sub)}, nil
+	})
 }
 
 // movePositions moves the places that were on a removed item to the next item that is
 // still there, else the one before; with nothing left there is no place.
-func movePositions(ctx context.Context, tx pgx.Tx, list int64, before, now []int64) error {
+func movePositions(list int64, before, now []int64) (ss []store.Stmt) {
 	for i, x := range before {
 		if slices.Contains(now, x) {
 			continue
@@ -467,16 +531,14 @@ func movePositions(ctx context.Context, tx pgx.Tx, list int64, before, now []int
 		if to != nil {
 			sql, args = `UPDATE list_positions SET item_id = $3 WHERE list_id = $1 AND item_id = $2`, append(args, *to)
 		}
-		if _, err := tx.Exec(ctx, sql, args...); err != nil {
-			return err
-		}
+		ss = append(ss, stmt(sql, args...))
 	}
-	return nil
+	return ss
 }
 
 // Rate sets the person's rating of an item, replacing the one before. share lets their
 // crew read the note.
-func Rate(ctx context.Context, tx pgx.Tx, sub, kind string, id int64, triage *string, stars *int, note *string, share bool) (*items.Rating, error) {
+func Rate(ctx context.Context, db store.DB, sub, kind string, id int64, triage *string, stars *int, note *string, share bool) (*items.Rating, error) {
 	table, ok := items.Table(kind)
 	if !ok {
 		return nil, items.Invalid("kind: want artist, film or speaker")
@@ -495,28 +557,28 @@ func Rate(ctx context.Context, tx pgx.Tx, sub, kind string, id int64, triage *st
 	if triage == nil && stars == nil && note == nil {
 		return nil, items.Invalid("triage: want must, maybe or skip, or null with stars or a note")
 	}
-	var exists bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+table+` WHERE id = $1)`, id).Scan(&exists); err != nil {
-		return nil, err
-	}
-	if !exists {
-		return nil, ErrNotFound
-	}
-	r := &items.Rating{Triage: triage, Stars: stars, Note: note, NoteShared: share}
-	err = tx.QueryRow(ctx, `INSERT INTO ratings (sub, kind, item_id, triage, stars, note, note_shared) VALUES ($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT (sub, kind, item_id) DO UPDATE SET triage = excluded.triage, stars = excluded.stars,
-		  note = excluded.note, note_shared = excluded.note_shared, updated = now()
-		RETURNING updated`, sub, kind, id, triage, stars, note, share).Scan(&r.Updated)
+	r := &items.Rating{Triage: triage, Stars: stars, Note: note, NoteShared: share, Updated: time.Now().Truncate(time.Microsecond)}
+	err = db.Change(ctx, func(tx pgx.Tx) ([]store.Stmt, error) {
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+table+` WHERE id = $1)`, id).Scan(&exists); err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, ErrNotFound
+		}
+		return []store.Stmt{stmt(`INSERT INTO ratings (sub, kind, item_id, triage, stars, note, note_shared, updated) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			ON CONFLICT (sub, kind, item_id) DO UPDATE SET triage = excluded.triage, stars = excluded.stars,
+			  note = excluded.note, note_shared = excluded.note_shared, updated = excluded.updated`, sub, kind, id, triage, stars, note, share, r.Updated)}, nil
+	})
 	return r, err
 }
 
 // Clear deletes the person's rating of an item; there may be none.
-func Clear(ctx context.Context, tx pgx.Tx, sub, kind string, id int64) error {
+func Clear(ctx context.Context, db store.DB, sub, kind string, id int64) error {
 	if _, ok := items.Table(kind); !ok {
 		return items.Invalid("kind: want artist, film or speaker")
 	}
-	_, err := tx.Exec(ctx, `DELETE FROM ratings WHERE sub = $1 AND kind = $2 AND item_id = $3`, sub, kind, id)
-	return err
+	return db.Batch(ctx, stmt(`DELETE FROM ratings WHERE sub = $1 AND kind = $2 AND item_id = $3`, sub, kind, id))
 }
 
 // Rated is one rating with the item it is of.

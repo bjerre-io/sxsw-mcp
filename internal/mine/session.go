@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/bjerre-io/sxsw-mcp/internal/items"
+	"github.com/bjerre-io/sxsw-mcp/internal/store"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -76,119 +77,140 @@ func CrewSession(ctx context.Context, tx pgx.Tx, sub string) (*Session, error) {
 	return &s, err
 }
 
-// Lead moves the session the person leads to an item. Only with take does it start one or
-// take over somebody else's, on the TV that one plays on: the phone of a former leader must
-// not bring theirs back. queue is what the leader goes through, nil: as it was.
-func Lead(ctx context.Context, tx pgx.Tx, sub string, year int, mode string, id int64, queue []int64, take bool) error {
-	if _, ok := items.Kind(mode); !ok {
-		return items.Invalid("mode: want music, films or speakers")
-	}
-	crew, err := lockMine(ctx, tx, sub)
-	if err != nil {
-		return err
-	}
-	known, err := items.Known(ctx, tx, year, mode, []int64{id})
-	if err != nil {
-		return err
-	}
-	if !known[id] {
-		return ErrNotFound
-	}
-	if take {
-		_, err = tx.Exec(ctx, `INSERT INTO crew_sessions AS s (crew_id, leader, year, mode, item_id, queue) VALUES ($1, $2, $3, $4, $5, coalesce($6::bigint[], '{}'))
-			ON CONFLICT (crew_id) DO UPDATE SET leader = $2, year = $3, mode = $4, item_id = $5, queue = excluded.queue, moved = now(),
-			  tv_id = CASE WHEN s.moved > now() - `+sessionLife+` THEN s.tv_id END`, crew, sub, year, mode, id, queue)
-		return err
-	}
-	t, err := tx.Exec(ctx, `UPDATE crew_sessions SET year = $3, mode = $4, item_id = $5, queue = coalesce($6::bigint[], queue), moved = now()
-		WHERE crew_id = $1 AND leader = $2 AND moved > now() - `+sessionLife, crew, sub, year, mode, id, queue)
-	if err == nil && t.RowsAffected() == 0 {
+// theirs: the session that the person $1 leads, unless it is over.
+const theirs = ` WHERE crew_id = ` + crewNow + ` AND leader = $1 AND moved > now() - ` + sessionLife
+
+// leading fails with notLeading unless the person leads their crew's session.
+func leading(ctx context.Context, tx pgx.Tx, sub string) error {
+	var ok bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM crew_sessions`+theirs+`)`, sub).Scan(&ok)
+	if err == nil && !ok {
 		err = notLeading
 	}
 	return err
+}
+
+// Lead moves the session the person leads to an item. Only with take does it start one or
+// take over somebody else's, on the TV that one plays on: the phone of a former leader must
+// not bring theirs back. queue is what the leader goes through, nil: as it was.
+func Lead(ctx context.Context, db store.DB, sub string, year int, mode string, id int64, queue []int64, take bool) error {
+	if _, ok := items.Kind(mode); !ok {
+		return items.Invalid("mode: want music, films or speakers")
+	}
+	return db.Change(ctx, func(tx pgx.Tx) ([]store.Stmt, error) {
+		if _, err := myCrew(ctx, tx, sub); err != nil {
+			return nil, err
+		}
+		known, err := items.Known(ctx, tx, year, mode, []int64{id})
+		if err != nil {
+			return nil, err
+		}
+		if !known[id] {
+			return nil, ErrNotFound
+		}
+		args := []any{sub, year, mode, id, queue}
+		if take {
+			return []store.Stmt{{SQL: `INSERT INTO crew_sessions AS s (crew_id, leader, year, mode, item_id, queue)
+				SELECT crew_id, sub, $2, $3, $4, coalesce($5::bigint[], '{}') FROM crew_members WHERE sub = $1
+				ON CONFLICT (crew_id) DO UPDATE SET leader = excluded.leader, year = excluded.year, mode = excluded.mode,
+				  item_id = excluded.item_id, queue = excluded.queue, moved = now(), version = s.version + 1,
+				  tv_id = CASE WHEN s.moved > now() - ` + sessionLife + ` THEN s.tv_id END`, Args: args, Must: true}}, nil
+		}
+		if err := leading(ctx, tx, sub); err != nil {
+			return nil, err
+		}
+		return []store.Stmt{{SQL: `UPDATE crew_sessions SET year = $2, mode = $3, item_id = $4, queue = coalesce($5::bigint[], queue),
+			moved = now(), version = version + 1` + theirs, Args: args, Must: true}}, nil
+	})
 }
 
 // SessionOnTV puts the session the person leads on a TV they may play on, nil: back on
 // their phone.
-func SessionOnTV(ctx context.Context, tx pgx.Tx, sub string, tv *int64) error {
-	crew, err := lockMine(ctx, tx, sub)
-	if err != nil {
-		return err
-	}
-	if tv != nil {
-		if _, err := Screen(ctx, tx, sub, *tv); err != nil {
-			return err
+func SessionOnTV(ctx context.Context, db store.DB, sub string, tv *int64) error {
+	return db.Change(ctx, func(tx pgx.Tx) ([]store.Stmt, error) {
+		if _, err := myCrew(ctx, tx, sub); err != nil {
+			return nil, err
 		}
-	}
-	t, err := tx.Exec(ctx, `UPDATE crew_sessions SET tv_id = $3, moved = now()
-		WHERE crew_id = $1 AND leader = $2 AND moved > now() - `+sessionLife, crew, sub, tv)
-	if err == nil && t.RowsAffected() == 0 {
-		err = notLeading
-	}
-	return err
+		if tv != nil {
+			if _, err := Screen(ctx, tx, sub, *tv); err != nil {
+				return nil, err
+			}
+		}
+		if err := leading(ctx, tx, sub); err != nil {
+			return nil, err
+		}
+		return []store.Stmt{{SQL: `UPDATE crew_sessions SET tv_id = $2, moved = now(), version = version + 1` + theirs, Args: []any{sub, tv}, Must: true}}, nil
+	})
 }
 
 // MoveSession takes a session that plays on a TV to the previous or the next item, for
-// anybody in the crew. from is the item they see: of two at the same time only one moves it.
-func MoveSession(ctx context.Context, tx pgx.Tx, sub, to string, from int64) (*Session, error) {
+// anybody in the crew. from is the item they see: of two at the same time only one moves
+// it, and the other finds at its next try that it has gone on.
+func MoveSession(ctx context.Context, db store.DB, sub, to string, from int64) (out *Session, err error) {
 	step := map[string]int{"previous": -1, "next": 1}[to]
 	if step == 0 {
 		return nil, items.Invalid("to: want previous or next")
 	}
-	crew, err := lockMine(ctx, tx, sub)
-	if err != nil {
-		return nil, err
-	}
-	var year int
-	var mode string
-	var at int64
-	var queue []int64
-	var onTV bool
-	err = tx.QueryRow(ctx, `SELECT s.year, s.mode, s.item_id, s.queue, t.id IS NOT NULL FROM crew_sessions s`+sessionTV+`
-		WHERE s.crew_id = $1 AND s.moved > now() - `+sessionLife, crew).Scan(&year, &mode, &at, &queue, &onTV)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return nil, Conflict("it has ended")
-	case err != nil:
-		return nil, err
-	case !onTV:
-		return nil, Conflict("it does not play on a TV: only who leads can move it")
-	case at != from:
-		return nil, Conflict("it has gone on already")
-	}
-	known, err := items.Known(ctx, tx, year, mode, queue)
-	if err != nil {
-		return nil, err
-	}
-	if i := slices.Index(queue, at); i >= 0 {
-		for i += step; i >= 0 && i < len(queue); i += step {
-			if !known[queue[i]] {
-				continue // gone since
-			}
-			if _, err := tx.Exec(ctx, `UPDATE crew_sessions SET item_id = $2, moved = now() WHERE crew_id = $1`, crew, queue[i]); err != nil {
-				return nil, err
-			}
-			return CrewSession(ctx, tx, sub)
+	if err := db.Change(ctx, func(tx pgx.Tx) ([]store.Stmt, error) {
+		crew, err := myCrew(ctx, tx, sub)
+		if err != nil {
+			return nil, err
 		}
+		var version, year int
+		var mode string
+		var at int64
+		var queue []int64
+		var onTV bool
+		err = tx.QueryRow(ctx, `SELECT s.version, s.year, s.mode, s.item_id, s.queue, t.id IS NOT NULL FROM crew_sessions s`+sessionTV+`
+			WHERE s.crew_id = $1 AND s.moved > now() - `+sessionLife, crew.id).Scan(&version, &year, &mode, &at, &queue, &onTV)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return nil, Conflict("it has ended")
+		case err != nil:
+			return nil, err
+		case !onTV:
+			return nil, Conflict("it does not play on a TV: only who leads can move it")
+		case at != from:
+			return nil, Conflict("it has gone on already")
+		}
+		known, err := items.Known(ctx, tx, year, mode, queue)
+		if err != nil {
+			return nil, err
+		}
+		if i := slices.Index(queue, at); i >= 0 {
+			for i += step; i >= 0 && i < len(queue); i += step {
+				if known[queue[i]] { // else gone since
+					return []store.Stmt{{SQL: `UPDATE crew_sessions SET item_id = $3, moved = now(), version = version + 1
+						WHERE crew_id = $1 AND version = $2`, Args: []any{crew.id, version, queue[i]}, Must: true}}, nil
+				}
+			}
+		}
+		return nil, Conflict("there is no " + to + " one")
+	}); err != nil {
+		return nil, err
 	}
-	return nil, Conflict("there is no " + to + " one")
+	err = db.Read(ctx, func(tx pgx.Tx) (err error) { out, err = CrewSession(ctx, tx, sub); return err })
+	return out, err
 }
 
 // EndSession ends the session the person leads; fine when there is none.
-func EndSession(ctx context.Context, tx pgx.Tx, sub string) error {
-	crew, err := lockMine(ctx, tx, sub)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM crew_sessions WHERE crew_id = $1 AND (leader = $2 OR moved <= now() - `+sessionLife+`)`, crew, sub); err != nil {
-		return err
-	}
-	var others bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM crew_sessions WHERE crew_id = $1)`, crew).Scan(&others); err != nil {
-		return err
-	}
-	if others {
-		return notLeading
-	}
-	return nil
+func EndSession(ctx context.Context, db store.DB, sub string) error {
+	return db.Change(ctx, func(tx pgx.Tx) ([]store.Stmt, error) {
+		crew, err := myCrew(ctx, tx, sub)
+		if err != nil {
+			return nil, err
+		}
+		var version int
+		var others bool
+		err = tx.QueryRow(ctx, `SELECT version, leader <> $2 AND moved > now() - `+sessionLife+` FROM crew_sessions WHERE crew_id = $1`, crew.id, sub).Scan(&version, &others)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return nil, nil
+		case err != nil:
+			return nil, err
+		case others:
+			return nil, notLeading
+		}
+		return []store.Stmt{{SQL: `DELETE FROM crew_sessions WHERE crew_id = $1 AND version = $2`, Args: []any{crew.id, version}, Must: true}}, nil
+	})
 }

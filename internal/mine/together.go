@@ -4,12 +4,13 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/bjerre-io/sxsw-mcp/internal/items"
+	"github.com/bjerre-io/sxsw-mcp/internal/store"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -277,65 +278,28 @@ func Together(ctx context.Context, tx pgx.Tx, sub string, year int, mode string)
 // not, or brings the one they have for this year and mode up to date: what no longer
 // waits goes, what is new comes at the end, and it starts at the first. Nothing new is
 // offered for it in between.
-func WaitingList(ctx context.Context, tx pgx.Tx, sub string, year int, mode string) (int64, error) {
-	if _, err := lockMine(ctx, tx, sub); err != nil { // two taps make one list
-		return 0, err
-	}
-	all, err := Together(ctx, tx, sub, year, mode)
-	if err != nil {
-		return 0, err
-	}
-	var ids []int64
-	for _, x := range all {
-		if x.ForYou {
-			ids = append(ids, x.ID)
+func WaitingList(ctx context.Context, db store.DB, sub string, year int, mode string) (int64, error) {
+	return makeFor(ctx, db, sub, fmt.Sprintf("waiting:%d:%s", year, mode), func(tx pgx.Tx) (_ int, _, name string, l stored, ids []int64, err error) {
+		all, err := Together(ctx, tx, sub, year, mode)
+		if err != nil {
+			return 0, "", "", l, nil, err
 		}
-	}
-	if len(ids) == 0 {
-		return 0, items.Invalid("nothing is waiting for you")
-	}
-	var id int64
-	err = tx.QueryRow(ctx, `SELECT id FROM lists WHERE sub = $1 AND year = $2 AND mode = $3 AND filter @> '{"fixed": true}' AND NOT filter ? 'showcase'
-		ORDER BY id DESC LIMIT 1 FOR UPDATE`, sub, year, mode).Scan(&id)
-	if err == nil {
-		return id, refill(ctx, tx, id, ids)
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return 0, err
-	}
-	return insert(ctx, tx, sub, year, mode, "Waiting for me: "+items.Name(year, mode, items.Filter{}), stored{Fixed: true}, ids)
-}
-
-// refill gives a list exactly these items: those it has keep their order, the others
-// follow. Everyone starts again at the first.
-func refill(ctx context.Context, tx pgx.Tx, id int64, ids []int64) error {
-	rows, err := tx.Query(ctx, `SELECT item_id FROM list_items WHERE list_id = $1 ORDER BY rank`, id)
-	if err != nil {
-		return err
-	}
-	had, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		return err
-	}
-	now := slices.DeleteFunc(had, func(x int64) bool { return !slices.Contains(ids, x) })
-	for _, x := range ids {
-		if !slices.Contains(now, x) {
-			now = append(now, x)
+		for _, x := range all {
+			if x.ForYou {
+				ids = append(ids, x.ID)
+			}
 		}
-	}
-	for _, sql := range []string{`DELETE FROM list_items WHERE list_id = $1`, `DELETE FROM list_positions WHERE list_id = $1`,
-		`UPDATE lists SET filter = filter - 'removed', updated = now() WHERE id = $1`} {
-		if _, err := tx.Exec(ctx, sql, id); err != nil {
-			return err
+		if len(ids) == 0 {
+			err = items.Invalid("nothing is waiting for you")
 		}
-	}
-	return appendItems(ctx, tx, id, now, false)
+		return year, mode, "Waiting for me: " + items.Name(year, mode, items.Filter{}), stored{Fixed: true}, ids, err
+	})
 }
 
 // Settle sets the crew's decision on an item everyone in it has rated, and not alike;
 // one that is there can be changed by whoever has rated it, also when somebody else has not
 // (they joined later, or cleared theirs). Nobody's own rating is touched.
-func Settle(ctx context.Context, tx pgx.Tx, sub, kind string, id int64, triage string, note *string) error {
+func Settle(ctx context.Context, db store.DB, sub, kind string, id int64, triage string, note *string) error {
 	if _, ok := value[triage]; !ok {
 		return items.Invalid("triage: want must, maybe or skip")
 	}
@@ -343,52 +307,53 @@ func Settle(ctx context.Context, tx pgx.Tx, sub, kind string, id int64, triage s
 	if err != nil {
 		return err
 	}
-	crew, err := lockMine(ctx, tx, sub)
-	if err != nil {
-		return err
-	}
-	k, err := gather(ctx, tx, crew, kind, id, 0)
-	if err != nil {
-		return err
-	}
-	based := map[string]string{}
-	for s, o := range k.ratings[id] {
-		based[s] = o.triage
-	}
-	switch l := look(k.crew, sub, k.ratings[id], k.decisions[id]); {
-	case l.ForYou:
-		return Conflict("rate it yourself first")
-	case l.Decision == nil && (len(k.crew) < 2 || len(based) < len(k.crew)):
-		return Conflict("everyone in the crew has to rate it first")
-	case l.Group == Agreed && l.Decision == nil:
-		return Conflict("you agree already")
-	}
-	_, err = tx.Exec(ctx, `INSERT INTO crew_decisions (crew_id, kind, item_id, triage, note, decided_by, based_on)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT (crew_id, kind, item_id) DO UPDATE SET triage = excluded.triage, note = excluded.note,
-		  decided_by = excluded.decided_by, based_on = excluded.based_on, updated = now()`,
-		crew, kind, id, triage, note, sub, based)
-	return err
+	return db.Change(ctx, func(tx pgx.Tx) ([]store.Stmt, error) {
+		crew, err := myCrew(ctx, tx, sub)
+		if err != nil {
+			return nil, err
+		}
+		k, err := gather(ctx, tx, crew.id, kind, id, 0)
+		if err != nil {
+			return nil, err
+		}
+		based := map[string]string{}
+		for s, o := range k.ratings[id] {
+			based[s] = o.triage
+		}
+		switch l := look(k.crew, sub, k.ratings[id], k.decisions[id]); {
+		case l.ForYou:
+			return nil, Conflict("rate it yourself first")
+		case l.Decision == nil && (len(k.crew) < 2 || len(based) < len(k.crew)):
+			return nil, Conflict("everyone in the crew has to rate it first")
+		case l.Group == Agreed && l.Decision == nil:
+			return nil, Conflict("you agree already")
+		}
+		return []store.Stmt{crew.at(), stmt(`INSERT INTO crew_decisions (crew_id, kind, item_id, triage, note, decided_by, based_on)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)
+			ON CONFLICT (crew_id, kind, item_id) DO UPDATE SET triage = excluded.triage, note = excluded.note,
+			  decided_by = excluded.decided_by, based_on = excluded.based_on, updated = now()`,
+			crew.id, kind, id, triage, note, sub, based)}, nil
+	})
 }
 
 // Unsettle takes the crew's decision on an item back; there may be none.
-func Unsettle(ctx context.Context, tx pgx.Tx, sub, kind string, id int64) error {
+func Unsettle(ctx context.Context, db store.DB, sub, kind string, id int64) error {
 	if _, ok := items.Table(kind); !ok {
 		return items.Invalid("kind: want artist, film or speaker")
 	}
-	crew, err := lockMine(ctx, tx, sub)
-	if err != nil {
-		return err
-	}
-	var rated bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ratings WHERE sub = $1 AND kind = $2 AND item_id = $3 AND triage IS NOT NULL)`, sub, kind, id).Scan(&rated); err != nil {
-		return err
-	}
-	if !rated {
-		return Conflict("rate it yourself first")
-	}
-	_, err = tx.Exec(ctx, `DELETE FROM crew_decisions WHERE crew_id = $1 AND kind = $2 AND item_id = $3`, crew, kind, id)
-	return err
+	return db.Change(ctx, func(tx pgx.Tx) ([]store.Stmt, error) {
+		if _, err := myCrew(ctx, tx, sub); err != nil {
+			return nil, err
+		}
+		var rated bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ratings WHERE sub = $1 AND kind = $2 AND item_id = $3 AND triage IS NOT NULL)`, sub, kind, id).Scan(&rated); err != nil {
+			return nil, err
+		}
+		if !rated {
+			return nil, Conflict("rate it yourself first")
+		}
+		return []store.Stmt{stmt(`DELETE FROM crew_decisions WHERE crew_id = `+crewNow+` AND kind = $2 AND item_id = $3`, sub, kind, id)}, nil
+	})
 }
 
 // checkNote trims a note; an empty one is none.

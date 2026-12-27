@@ -6,13 +6,14 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/bjerre-io/sxsw-mcp/internal/items"
+	"github.com/bjerre-io/sxsw-mcp/internal/store"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const (
@@ -65,33 +66,30 @@ func crewOf(ctx context.Context, tx pgx.Tx, sub string) (id int64, err error) {
 	return id, err
 }
 
-// lockCrew makes joining, leaving and inviting follow each other; false when it is gone.
-func lockCrew(ctx context.Context, tx pgx.Tx, id int64) (bool, error) {
-	err := tx.QueryRow(ctx, `SELECT id FROM crews WHERE id = $1 FOR UPDATE`, id).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil, err
+// membership is the person's crew at the version they read.
+type membership struct {
+	id      int64
+	version int
 }
 
-// lockMine locks the person's crew and checks that they are still in it.
-func lockMine(ctx context.Context, tx pgx.Tx, sub string) (int64, error) {
-	id, err := crewOf(ctx, tx, sub)
-	if err != nil {
-		return 0, err
-	}
-	if id == 0 {
-		return 0, noCrew
-	}
-	if _, err := lockCrew(ctx, tx, id); err != nil {
-		return 0, err
-	}
-	now, err := crewOf(ctx, tx, sub)
-	if err == nil && now != id {
+// at starts every batch that depends on who is in the crew, or on its invites: joining,
+// leaving, inviting and settling follow each other.
+func (m membership) at() store.Stmt {
+	return store.Stmt{SQL: `UPDATE crews SET version = version + 1 WHERE id = $1 AND version = $2`, Args: []any{m.id, m.version}, Must: true}
+}
+
+// myCrew returns the person's crew, noCrew without one.
+func myCrew(ctx context.Context, tx pgx.Tx, sub string) (m membership, err error) {
+	err = tx.QueryRow(ctx, `SELECT c.id, c.version FROM crews c JOIN crew_members m ON m.crew_id = c.id WHERE m.sub = $1`, sub).Scan(&m.id, &m.version)
+	if errors.Is(err, pgx.ErrNoRows) {
 		err = noCrew
 	}
-	return id, err
+	return m, err
 }
+
+// crewNow is the crew the person $1 is in at the time of the write: enough where nothing
+// else depends on it.
+const crewNow = `(SELECT crew_id FROM crew_members WHERE sub = $1)`
 
 func members(ctx context.Context, tx pgx.Tx, crew int64, sub string) ([]Member, error) {
 	rows, err := tx.Query(ctx, `SELECT display_name, sub = $2, joined FROM crew_members WHERE crew_id = $1 ORDER BY joined, sub`, crew, sub)
@@ -124,18 +122,18 @@ func checkText(field, s string, max int) (string, error) {
 	return s, nil
 }
 
-// addMember puts the person in a crew; they can be in one only.
-func addMember(ctx context.Context, tx pgx.Tx, crew int64, sub, as string) error {
-	_, err := tx.Exec(ctx, `INSERT INTO crew_members (crew_id, sub, display_name) VALUES ($1, $2, $3)`, crew, sub, as)
-	var pg *pgconn.PgError
-	if errors.As(err, &pg) && pg.Code == "23505" { // also when two devices do it at once
-		return inACrew
+// free: the person is in no crew; they can be in one only. When two devices join at once,
+// the second finds out here at its next try.
+func free(ctx context.Context, tx pgx.Tx, sub string) error {
+	id, err := crewOf(ctx, tx, sub)
+	if err == nil && id != 0 {
+		err = inACrew
 	}
 	return err
 }
 
 // NewCrew makes a crew with the person in it, called as by the others.
-func NewCrew(ctx context.Context, tx pgx.Tx, sub, name, as string) error {
+func NewCrew(ctx context.Context, db store.DB, sub, name, as string) error {
 	name, err := checkText("name", name, 100)
 	if err != nil {
 		return err
@@ -143,31 +141,34 @@ func NewCrew(ctx context.Context, tx pgx.Tx, sub, name, as string) error {
 	if as, err = checkText("as", as, 60); err != nil {
 		return err
 	}
-	var id int64
-	if err := tx.QueryRow(ctx, `INSERT INTO crews (name, created_by) VALUES ($1, $2) RETURNING id`, name, sub).Scan(&id); err != nil {
-		return err
-	}
-	return addMember(ctx, tx, id, sub, as)
+	return db.Change(ctx, func(tx pgx.Tx) ([]store.Stmt, error) {
+		if err := free(ctx, tx, sub); err != nil {
+			return nil, err
+		}
+		ref := rand.Text()
+		return []store.Stmt{
+			stmt(`INSERT INTO crews (name, created_by, ref) VALUES ($1, $2, $3)`, name, sub, ref),
+			stmt(`INSERT INTO crew_members (crew_id, sub, display_name) SELECT id, $2, $3 FROM crews WHERE ref = $1`, ref, sub, as),
+		}, nil
+	})
 }
 
 // Leave takes the person out of their crew. Their lists are private again, the others'
 // are out of reach, and links they sent stop working. The last one ends the crew.
-func Leave(ctx context.Context, tx pgx.Tx, sub string) error {
-	id, err := lockMine(ctx, tx, sub)
-	if err != nil {
-		return err
-	}
-	for _, sql := range []string{
-		`UPDATE lists SET crew_id = NULL WHERE crew_id = $1 AND sub = $2`,
-		`DELETE FROM crew_invites WHERE crew_id = $1 AND created_by = $2 AND used_at IS NULL`,
-		`DELETE FROM crew_members WHERE crew_id = $1 AND sub = $2`,
-	} {
-		if _, err := tx.Exec(ctx, sql, id, sub); err != nil {
-			return err
+func Leave(ctx context.Context, db store.DB, sub string) error {
+	return db.Change(ctx, func(tx pgx.Tx) ([]store.Stmt, error) {
+		crew, err := myCrew(ctx, tx, sub)
+		if err != nil {
+			return nil, err
 		}
-	}
-	_, err = tx.Exec(ctx, `DELETE FROM crews c WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM crew_members WHERE crew_id = c.id)`, id)
-	return err
+		return []store.Stmt{
+			crew.at(),
+			stmt(`UPDATE lists SET crew_id = NULL, version = version + 1 WHERE crew_id = $1 AND sub = $2`, crew.id, sub),
+			stmt(`DELETE FROM crew_invites WHERE crew_id = $1 AND created_by = $2 AND used_at IS NULL`, crew.id, sub),
+			stmt(`DELETE FROM crew_members WHERE crew_id = $1 AND sub = $2`, crew.id, sub),
+			stmt(`DELETE FROM crews WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM crew_members WHERE crew_id = $1)`, crew.id),
+		}, nil
+	})
 }
 
 func hash(token string) []byte {
@@ -176,32 +177,43 @@ func hash(token string) []byte {
 }
 
 // Invite makes a join link's token, which is not kept and can't be shown again.
-func Invite(ctx context.Context, tx pgx.Tx, sub string) (token string, expires time.Time, err error) {
-	id, err := lockMine(ctx, tx, sub)
-	if err != nil {
-		return "", expires, err
-	}
-	if err := roomForInvite(ctx, tx, id, ""); err != nil {
-		return "", expires, err
-	}
+func Invite(ctx context.Context, db store.DB, sub string) (token string, expires time.Time, err error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return "", expires, err
 	}
-	token = base64.RawURLEncoding.EncodeToString(raw)
-	err = tx.QueryRow(ctx, `INSERT INTO crew_invites (token_hash, crew_id, created_by, expires)
-		VALUES ($1, $2, $3, now() + $4::interval) RETURNING expires`, hash(token), id, sub, inviteLife).Scan(&expires)
-	return token, expires, err
+	token, expires = base64.RawURLEncoding.EncodeToString(raw), inviteEnds()
+	err = db.Change(ctx, func(tx pgx.Tx) ([]store.Stmt, error) {
+		crew, err := myCrew(ctx, tx, sub)
+		if err != nil {
+			return nil, err
+		}
+		if err := roomForInvite(ctx, tx, crew.id, ""); err != nil {
+			return nil, err
+		}
+		return []store.Stmt{crew.at(), stmt(`INSERT INTO crew_invites (token_hash, crew_id, created_by, expires) VALUES ($1, $2, $3, $4)`,
+			hash(token), crew.id, sub, expires)}, nil
+	})
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	return token, expires, nil
 }
 
+// inviteEnds: of one made now, as exactly as the database keeps it.
+func inviteEnds() time.Time { return time.Now().Add(inviteLife).Truncate(time.Microsecond) }
+
 // Withdraw makes all the crew's unused invites stop working.
-func Withdraw(ctx context.Context, tx pgx.Tx, sub string) error {
-	id, err := lockMine(ctx, tx, sub)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `DELETE FROM crew_invites WHERE crew_id = $1 AND used_at IS NULL`, id)
-	return err
+func Withdraw(ctx context.Context, db store.DB, sub string) error {
+	return inCrew(ctx, db, sub, stmt(`DELETE FROM crew_invites WHERE crew_id = `+crewNow+` AND used_at IS NULL`, sub))
+}
+
+// inCrew writes for somebody who is in a crew, noCrew otherwise.
+func inCrew(ctx context.Context, db store.DB, sub string, ss ...store.Stmt) error {
+	return db.Change(ctx, func(tx pgx.Tx) ([]store.Stmt, error) {
+		_, err := myCrew(ctx, tx, sub)
+		return ss, err
+	})
 }
 
 const validInvite = ` WHERE token_hash = $1 AND used_at IS NULL AND expires > now()`
@@ -231,33 +243,35 @@ func LookInvite(ctx context.Context, tx pgx.Tx, sub, token string) (*Invited, er
 
 // Join uses a link: it works once, and only if the person ends up in the crew. An invite
 // of the same crew for their address (email, see invites.go) is over then too.
-func Join(ctx context.Context, tx pgx.Tx, sub, email, token, as string) error {
+func Join(ctx context.Context, db store.DB, sub, email, token, as string) error {
+	return join(ctx, db, sub, as, validInvite, []any{hash(token)}, func(crew int64) []store.Stmt {
+		return []store.Stmt{
+			{SQL: `UPDATE crew_invites SET used_at = now()` + validInvite, Args: []any{hash(token)}, Must: true},
+			stmt(`DELETE FROM crew_invites WHERE crew_id = $1 AND email = nullif($2, '')`, crew, email),
+		}
+	})
+}
+
+// join puts the person in the crew of an invite, found by where. use uses it up, which has
+// to find it again: of two at the same time, the second is told at its next try.
+func join(ctx context.Context, db store.DB, sub, as, where string, args []any, use func(crew int64) []store.Stmt) error {
 	as, err := checkText("as", as, 60)
 	if err != nil {
 		return err
 	}
-	var crew int64
-	err = tx.QueryRow(ctx, `SELECT crew_id FROM crew_invites`+validInvite, hash(token)).Scan(&crew)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrInvite
-	}
-	if err != nil {
-		return err
-	}
-	there, err := lockCrew(ctx, tx, crew)
-	if err != nil {
-		return err
-	}
-	// Again under the lock: somebody else may have used it meanwhile.
-	tag, err := tx.Exec(ctx, `UPDATE crew_invites SET used_at = now()`+validInvite, hash(token))
-	if err != nil {
-		return err
-	}
-	if !there || tag.RowsAffected() == 0 {
-		return ErrInvite
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM crew_invites WHERE crew_id = $1 AND email = nullif($2, '')`, crew, email); err != nil {
-		return err
-	}
-	return addMember(ctx, tx, crew, sub, as)
+	return db.Change(ctx, func(tx pgx.Tx) ([]store.Stmt, error) {
+		var crew membership
+		err := tx.QueryRow(ctx, `SELECT crew_id, (SELECT version FROM crews WHERE id = crew_id) FROM crew_invites`+where, args...).Scan(&crew.id, &crew.version)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrInvite
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := free(ctx, tx, sub); err != nil {
+			return nil, err
+		}
+		return slices.Concat([]store.Stmt{crew.at()}, use(crew.id),
+			[]store.Stmt{stmt(`INSERT INTO crew_members (crew_id, sub, display_name) VALUES ($1, $2, $3)`, crew.id, sub, as)}), nil
+	})
 }

@@ -6,6 +6,7 @@ import (
 
 	"github.com/bjerre-io/sxsw-mcp/internal/items"
 	"github.com/bjerre-io/sxsw-mcp/internal/mine"
+	"github.com/bjerre-io/sxsw-mcp/internal/store"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -66,8 +67,8 @@ func (a *API) showcaseList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var list int64
-	if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
-		list, err = mine.ShowcaseList(ctx, tx, sub, id, b.What)
+	if a.mine(w, r, func(ctx context.Context, db store.DB, sub string) (err error) {
+		list, err = mine.ShowcaseList(ctx, db, sub, id, b.What)
 		return err
 	}) {
 		writeOwn(w, http.StatusCreated, map[string]any{"id": list})

@@ -9,6 +9,7 @@ import (
 	"github.com/bjerre-io/sxsw-mcp/internal/accounts"
 	"github.com/bjerre-io/sxsw-mcp/internal/auth"
 	"github.com/bjerre-io/sxsw-mcp/internal/mine"
+	"github.com/bjerre-io/sxsw-mcp/internal/store"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -27,8 +28,8 @@ func (a *API) myCrew(w http.ResponseWriter, r *http.Request) {
 }
 
 // change runs a write that answers 204.
-func (a *API) change(w http.ResponseWriter, r *http.Request, f func(ctx context.Context, tx pgx.Tx, sub string) error) {
-	if a.me(w, r, true, f) {
+func (a *API) change(w http.ResponseWriter, r *http.Request, f func(ctx context.Context, db store.DB, sub string) error) {
+	if a.mine(w, r, f) {
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -40,8 +41,8 @@ func (a *API) newCrew(w http.ResponseWriter, r *http.Request) {
 	if !body(w, r, &b) {
 		return
 	}
-	a.change(w, r, func(ctx context.Context, tx pgx.Tx, sub string) error {
-		return mine.NewCrew(ctx, tx, sub, b.Name, b.As)
+	a.change(w, r, func(ctx context.Context, db store.DB, sub string) error {
+		return mine.NewCrew(ctx, db, sub, b.Name, b.As)
 	})
 }
 
@@ -61,8 +62,8 @@ func (a *API) invite(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var inv mine.OpenInvite
-		if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
-			inv, err = mine.InviteAddress(ctx, tx, sub, address(r), *b.Email)
+		if a.mine(w, r, func(ctx context.Context, db store.DB, sub string) (err error) {
+			inv, err = mine.InviteAddress(ctx, db, sub, address(r), *b.Email)
 			return err
 		}) {
 			writeOwn(w, http.StatusCreated, inv)
@@ -71,8 +72,8 @@ func (a *API) invite(w http.ResponseWriter, r *http.Request) {
 	}
 	var token string
 	var expires time.Time
-	if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
-		token, expires, err = mine.Invite(ctx, tx, sub)
+	if a.mine(w, r, func(ctx context.Context, db store.DB, sub string) (err error) {
+		token, expires, err = mine.Invite(ctx, db, sub)
 		return err
 	}) {
 		writeOwn(w, http.StatusCreated, map[string]any{"token": token, "expires": expires})
@@ -132,7 +133,7 @@ func (a *API) withdrawOne(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	a.change(w, r, func(ctx context.Context, tx pgx.Tx, sub string) error { return mine.WithdrawOne(ctx, tx, sub, id) })
+	a.change(w, r, func(ctx context.Context, db store.DB, sub string) error { return mine.WithdrawOne(ctx, db, sub, id) })
 }
 
 // GET /v1/me/invites: the crews that invite the caller's address.
@@ -157,8 +158,8 @@ func (a *API) joinInvited(w http.ResponseWriter, r *http.Request) {
 	if !body(w, r, &b) {
 		return
 	}
-	a.change(w, r, func(ctx context.Context, tx pgx.Tx, sub string) error {
-		return mine.JoinInvited(ctx, tx, sub, address(r), id, b.As)
+	a.change(w, r, func(ctx context.Context, db store.DB, sub string) error {
+		return mine.JoinInvited(ctx, db, sub, address(r), id, b.As)
 	})
 }
 
@@ -168,7 +169,7 @@ func (a *API) decline(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	a.change(w, r, func(ctx context.Context, tx pgx.Tx, _ string) error { return mine.Decline(ctx, tx, address(r), id) })
+	a.change(w, r, func(ctx context.Context, db store.DB, _ string) error { return mine.Decline(ctx, db, address(r), id) })
 }
 
 // POST /v1/me/crew/look {token}: who the invite is from, without using it.
@@ -193,8 +194,8 @@ func (a *API) joinCrew(w http.ResponseWriter, r *http.Request) {
 	if !body(w, r, &b) {
 		return
 	}
-	a.change(w, r, func(ctx context.Context, tx pgx.Tx, sub string) error {
-		return mine.Join(ctx, tx, sub, address(r), b.Token, b.As)
+	a.change(w, r, func(ctx context.Context, db store.DB, sub string) error {
+		return mine.Join(ctx, db, sub, address(r), b.Token, b.As)
 	})
 }
 
@@ -227,8 +228,8 @@ func (a *API) settle(w http.ResponseWriter, r *http.Request) {
 	if !body(w, r, &b) {
 		return
 	}
-	a.change(w, r, func(ctx context.Context, tx pgx.Tx, sub string) error {
-		return mine.Settle(ctx, tx, sub, r.PathValue("kind"), id, b.Triage, b.Note)
+	a.change(w, r, func(ctx context.Context, db store.DB, sub string) error {
+		return mine.Settle(ctx, db, sub, r.PathValue("kind"), id, b.Triage, b.Note)
 	})
 }
 
@@ -238,8 +239,8 @@ func (a *API) unsettle(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	a.change(w, r, func(ctx context.Context, tx pgx.Tx, sub string) error {
-		return mine.Unsettle(ctx, tx, sub, r.PathValue("kind"), id)
+	a.change(w, r, func(ctx context.Context, db store.DB, sub string) error {
+		return mine.Unsettle(ctx, db, sub, r.PathValue("kind"), id)
 	})
 }
 
@@ -270,8 +271,8 @@ func (a *API) waitingList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var id int64
-	if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
-		id, err = mine.WaitingList(ctx, tx, sub, b.Year, b.Mode)
+	if a.mine(w, r, func(ctx context.Context, db store.DB, sub string) (err error) {
+		id, err = mine.WaitingList(ctx, db, sub, b.Year, b.Mode)
 		return err
 	}) {
 		writeOwn(w, http.StatusCreated, map[string]any{"id": id})
@@ -303,8 +304,8 @@ func (a *API) lead(w http.ResponseWriter, r *http.Request) {
 	if !body(w, r, &b) {
 		return
 	}
-	a.change(w, r, func(ctx context.Context, tx pgx.Tx, sub string) error {
-		return mine.Lead(ctx, tx, sub, b.Year, b.Mode, b.Item, b.Queue, b.Take)
+	a.change(w, r, func(ctx context.Context, db store.DB, sub string) error {
+		return mine.Lead(ctx, db, sub, b.Year, b.Mode, b.Item, b.Queue, b.Take)
 	})
 }
 
@@ -316,7 +317,7 @@ func (a *API) sessionTV(w http.ResponseWriter, r *http.Request) {
 	if !body(w, r, &b) {
 		return
 	}
-	a.change(w, r, func(ctx context.Context, tx pgx.Tx, sub string) error { return mine.SessionOnTV(ctx, tx, sub, b.TV) })
+	a.change(w, r, func(ctx context.Context, db store.DB, sub string) error { return mine.SessionOnTV(ctx, db, sub, b.TV) })
 }
 
 // POST /v1/me/crew/session/move {to, from}: on a TV, anybody in the crew goes to the
@@ -331,8 +332,8 @@ func (a *API) moveSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out *mine.Session
-	if a.me(w, r, true, func(ctx context.Context, tx pgx.Tx, sub string) (err error) {
-		out, err = mine.MoveSession(ctx, tx, sub, b.To, b.From)
+	if a.mine(w, r, func(ctx context.Context, db store.DB, sub string) (err error) {
+		out, err = mine.MoveSession(ctx, db, sub, b.To, b.From)
 		return err
 	}) {
 		writeOwn(w, http.StatusOK, map[string]any{"session": out})

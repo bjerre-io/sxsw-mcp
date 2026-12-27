@@ -3,11 +3,12 @@ package mine
 import (
 	"cmp"
 	"context"
-	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/bjerre-io/sxsw-mcp/internal/items"
+	"github.com/bjerre-io/sxsw-mcp/internal/store"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -228,41 +229,29 @@ func OneShowcase(ctx context.Context, tx pgx.Tx, sub string, id int64) (*Showcas
 // ShowcaseList makes a list of a bill's acts, or brings the one there is up to date:
 // "rest", those the person has not rated; "again", those they gave a maybe or a skip on a
 // bill with a must.
-func ShowcaseList(ctx context.Context, tx pgx.Tx, sub string, id int64, what string) (int64, error) {
+func ShowcaseList(ctx context.Context, db store.DB, sub string, id int64, what string) (int64, error) {
 	title := map[string]string{"rest": "Hear the rest: ", "again": "Listen again: "}[what]
 	if title == "" {
 		return 0, items.Invalid("what: want rest or again")
 	}
-	// Two taps make one list.
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('showcase list ' || $1, 0))`, sub); err != nil {
-		return 0, err
-	}
-	s, err := OneShowcase(ctx, tx, sub, id)
-	if err != nil {
-		return 0, err
-	}
-	var ids []int64
-	for _, a := range s.Acts {
-		if a.Item == nil {
-			continue
+	return makeFor(ctx, db, sub, fmt.Sprintf("showcase:%d:%s", id, what), func(tx pgx.Tx) (year int, mode, name string, l stored, ids []int64, err error) {
+		s, err := OneShowcase(ctx, tx, sub, id)
+		if err != nil {
+			return 0, "", "", l, nil, err
 		}
-		rated := a.Item.Rated()
-		if what == "rest" && !rated || what == "again" && rated && *a.Item.Rating.Triage != "must" && s.Standing.Musts > 0 {
-			ids = append(ids, a.Item.ID)
+		for _, a := range s.Acts {
+			if a.Item == nil {
+				continue
+			}
+			rated := a.Item.Rated()
+			if what == "rest" && !rated || what == "again" && rated && *a.Item.Rating.Triage != "must" && s.Standing.Musts > 0 {
+				ids = append(ids, a.Item.ID)
+			}
 		}
-	}
-	if len(ids) == 0 {
-		return 0, items.Invalid("no acts for this list")
-	}
-	var list int64
-	err = tx.QueryRow(ctx, `SELECT id FROM lists WHERE sub = $1 AND filter @> jsonb_build_object('showcase', $2::bigint, 'what', $3::text)
-		ORDER BY id DESC LIMIT 1 FOR UPDATE`, sub, id, what).Scan(&list)
-	if err == nil {
-		return list, refill(ctx, tx, list, ids)
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return 0, err
-	}
-	name := []rune(title + strings.TrimSpace(s.Name))
-	return insert(ctx, tx, sub, s.Year, "music", string(name[:min(200, len(name))]), stored{Fixed: true, Showcase: id, What: what}, ids)
+		if len(ids) == 0 {
+			err = items.Invalid("no acts for this list")
+		}
+		n := []rune(title + strings.TrimSpace(s.Name))
+		return s.Year, "music", string(n[:min(200, len(n))]), stored{Fixed: true, Showcase: id, What: what}, ids, err
+	})
 }

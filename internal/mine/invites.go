@@ -2,13 +2,13 @@ package mine
 
 import (
 	"context"
-	"errors"
 	"net/mail"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/bjerre-io/sxsw-mcp/internal/items"
+	"github.com/bjerre-io/sxsw-mcp/internal/store"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -56,23 +56,30 @@ func roomForInvite(ctx context.Context, tx pgx.Tx, crew int64, but string) error
 
 // InviteAddress invites who signs in with the address. Again for the same one: its time
 // starts anew.
-func InviteAddress(ctx context.Context, tx pgx.Tx, sub, own, to string) (inv OpenInvite, err error) {
+func InviteAddress(ctx context.Context, db store.DB, sub, own, to string) (inv OpenInvite, err error) {
 	if to, err = Address(to); err != nil {
 		return inv, err
 	}
 	if to == own {
 		return inv, items.Invalid("email: that is your own address")
 	}
-	id, err := lockMine(ctx, tx, sub)
-	if err != nil {
-		return inv, err
+	inv = OpenInvite{Email: &to, Expires: inviteEnds()}
+	var crew membership
+	if err := db.Change(ctx, func(tx pgx.Tx) (_ []store.Stmt, err error) {
+		if crew, err = myCrew(ctx, tx, sub); err != nil {
+			return nil, err
+		}
+		if err := roomForInvite(ctx, tx, crew.id, to); err != nil {
+			return nil, err
+		}
+		return []store.Stmt{crew.at(), stmt(`INSERT INTO crew_invites (email, crew_id, created_by, expires) VALUES ($1, $2, $3, $4)
+			ON CONFLICT (crew_id, email) DO UPDATE SET created_by = excluded.created_by, expires = excluded.expires`, to, crew.id, sub, inv.Expires)}, nil
+	}); err != nil {
+		return OpenInvite{}, err
 	}
-	if err := roomForInvite(ctx, tx, id, to); err != nil {
-		return inv, err
-	}
-	err = tx.QueryRow(ctx, `INSERT INTO crew_invites (email, crew_id, created_by, expires) VALUES ($1, $2, $3, now() + $4::interval)
-		ON CONFLICT (crew_id, email) DO UPDATE SET created_by = EXCLUDED.created_by, expires = EXCLUDED.expires
-		RETURNING id, email, expires`, to, id, sub, inviteLife).Scan(&inv.ID, &inv.Email, &inv.Expires)
+	err = db.Read(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT id FROM crew_invites WHERE crew_id = $1 AND email = $2`, crew.id, to).Scan(&inv.ID)
+	})
 	return inv, err
 }
 
@@ -87,13 +94,8 @@ func OpenInvites(ctx context.Context, tx pgx.Tx, sub string) ([]OpenInvite, erro
 }
 
 // WithdrawOne makes one of the crew's invites stop working; fine when it is gone already.
-func WithdrawOne(ctx context.Context, tx pgx.Tx, sub string, invite int64) error {
-	id, err := lockMine(ctx, tx, sub)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `DELETE FROM crew_invites WHERE id = $1 AND crew_id = $2 AND used_at IS NULL`, invite, id)
-	return err
+func WithdrawOne(ctx context.Context, db store.DB, sub string, invite int64) error {
+	return inCrew(ctx, db, sub, stmt(`DELETE FROM crew_invites WHERE crew_id = `+crewNow+` AND id = $2 AND used_at IS NULL`, sub, invite))
 }
 
 const mineToUse = ` WHERE id = $1 AND email = nullif($2, '') AND expires > now()`
@@ -122,41 +124,24 @@ func InvitesForMe(ctx context.Context, tx pgx.Tx, sub, email string) ([]ForMe, e
 }
 
 // JoinInvited uses the invite for the person's address.
-func JoinInvited(ctx context.Context, tx pgx.Tx, sub, email string, invite int64, as string) error {
-	as, err := checkText("as", as, 60)
-	if err != nil {
-		return err
-	}
-	var crew int64
-	err = tx.QueryRow(ctx, `SELECT crew_id FROM crew_invites`+mineToUse, invite, email).Scan(&crew)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrInvite
-	}
-	if err != nil {
-		return err
-	}
-	there, err := lockCrew(ctx, tx, crew)
-	if err != nil {
-		return err
-	}
-	// Again under the lock: it may have been withdrawn meanwhile.
-	tag, err := tx.Exec(ctx, `DELETE FROM crew_invites`+mineToUse, invite, email)
-	if err != nil {
-		return err
-	}
-	if !there || tag.RowsAffected() == 0 {
-		return ErrInvite
-	}
-	return addMember(ctx, tx, crew, sub, as)
+func JoinInvited(ctx context.Context, db store.DB, sub, email string, invite int64, as string) error {
+	return join(ctx, db, sub, as, mineToUse, []any{invite, email}, func(int64) []store.Stmt {
+		return []store.Stmt{{SQL: `DELETE FROM crew_invites` + mineToUse, Args: []any{invite, email}, Must: true}}
+	})
 }
 
 // Decline deletes the invite for the person's address.
-func Decline(ctx context.Context, tx pgx.Tx, email string, invite int64) error {
-	tag, err := tx.Exec(ctx, `DELETE FROM crew_invites`+mineToUse, invite, email)
-	if err == nil && tag.RowsAffected() == 0 {
-		err = ErrInvite
-	}
-	return err
+func Decline(ctx context.Context, db store.DB, email string, invite int64) error {
+	return db.Change(ctx, func(tx pgx.Tx) ([]store.Stmt, error) {
+		var there bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM crew_invites`+mineToUse+`)`, invite, email).Scan(&there); err != nil {
+			return nil, err
+		}
+		if !there {
+			return nil, ErrInvite
+		}
+		return []store.Stmt{stmt(`DELETE FROM crew_invites`+mineToUse, invite, email)}, nil
+	})
 }
 
 // ForgetAddresses deletes the invites for an address that are over for a day.
