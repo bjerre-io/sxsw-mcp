@@ -64,17 +64,16 @@ func TestChange(t *testing.T) {
 	var wg sync.WaitGroup
 	for n := range many {
 		wg.Go(func() {
-			seen := false
+			// Not while deciding, which takes a connection: there may be fewer than writers.
+			var once sync.Once
+			db := db
+			db.Hold = func() { once.Do(func() { first.Done(); first.Wait() }) }
 			if err := db.Change(ctx, func(tx pgx.Tx) ([]Stmt, error) {
 				var v int
 				if err := tx.QueryRow(ctx, `SELECT version FROM l`).Scan(&v); err != nil {
 					return nil, err
 				}
-				if again.Add(1); !seen {
-					seen = true
-					first.Done()
-					first.Wait()
-				}
+				again.Add(1)
 				return []Stmt{at(v), add(n)}, nil
 			}); err != nil {
 				t.Error(err)
